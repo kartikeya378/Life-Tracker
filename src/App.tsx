@@ -13,6 +13,7 @@ import { FitnessView } from '@/features/fitness/FitnessView';
 import { SleepView } from '@/features/sleep/SleepView';
 import { AnalyticsView } from '@/features/analytics/AnalyticsView';
 import { PlannedModuleView } from '@/features/placeholders/PlannedModuleView';
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 
 const ActiveWorkspace: React.FC = () => {
   const { activeModule } = useLifeTrack();
@@ -53,9 +54,11 @@ const ActiveWorkspace: React.FC = () => {
 
 export const App: React.FC = () => {
   return (
-    <LifeTrackProvider>
-      <ActiveWorkspace />
-    </LifeTrackProvider>
+    <ErrorBoundary>
+      <LifeTrackProvider>
+        <ActiveWorkspace />
+      </LifeTrackProvider>
+    </ErrorBoundary>
   );
 };
 

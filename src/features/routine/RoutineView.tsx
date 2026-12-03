@@ -260,6 +260,12 @@ export const RoutineView: React.FC = () => {
       updateRoutineItem(editingItem.id, payload);
     } else {
       addRoutineItem(payload);
+      if (recurrence === 'once' && specificDate) {
+        setSelectedDate(specificDate);
+      }
+      if (blockFilter !== 'all' && blockFilter !== block) {
+        setBlockFilter('all');
+      }
     }
     setModalOpen(false);
   };

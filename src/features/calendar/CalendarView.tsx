@@ -246,6 +246,9 @@ export const CalendarView: React.FC = () => {
     const parsed = parseDateKey(date);
     setViewYear(parsed.getFullYear());
     setViewMonth(parsed.getMonth());
+    if (categoryFilter !== 'all' && categoryFilter !== category) {
+      setCategoryFilter('all');
+    }
     setModalOpen(false);
   };
 

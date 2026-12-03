@@ -34,7 +34,6 @@ import {
   StudySessionLog,
   ThemeMode,
   UserProfile,
-  WellnessState,
   WorkoutSessionLog,
   WorkoutType,
 } from '@/types/domain';
@@ -43,6 +42,7 @@ import {
   deleteRoutineItemFromSupabase,
   exportSnapshotJson,
   fetchFullWorkspaceFromSupabaseIfAuthenticated,
+  getPendingCloudWriteCount,
   loadSnapshot,
   resetSnapshot,
   saveSnapshot,
@@ -277,6 +277,9 @@ function getSystemTheme(): 'light' | 'dark' {
 
 export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => loadSnapshot());
+  const snapshotRef = useRef<AppDataSnapshot>(snapshot);
+  snapshotRef.current = snapshot;
+
   const [activeModule, setActiveModule] = useState<ModuleId>('overview');
   const [selectedDate, setSelectedDate] = useState<string>(() => toDateKey(new Date()));
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(() => getSystemTheme());
@@ -287,6 +290,20 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [supabaseUserId, setSupabaseUserId] = useState<string | null>(null);
   const [supabaseUserEmail, setSupabaseUserEmail] = useState<string | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const hydratingUserIdRef = useRef<string | null>(null);
+  const hasLocalMutationRef = useRef<boolean>(false);
+
+  const commitSnapshot = useCallback(
+    (updater: (prev: AppDataSnapshot) => AppDataSnapshot): AppDataSnapshot => {
+      hasLocalMutationRef.current = true;
+      const next = updater(snapshotRef.current);
+      snapshotRef.current = next;
+      setSnapshot(next);
+      return next;
+    },
+    []
+  );
 
   const [dismissedReminderKeys, setDismissedReminderKeys] = useState<Set<string>>(() => new Set());
   const [firedBrowserReminderKeys, setFiredBrowserReminderKeys] = useState<Set<string>>(
@@ -317,20 +334,36 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let active = true;
 
     const applyAuthenticatedUser = async (userId: string, email: string | null) => {
-      activeUserIdRef.current = userId;
-      setSupabaseUserId(userId);
       setSupabaseUserEmail(email);
+
+      // Avoid re-fetching and overwriting active user edits on TOKEN_REFRESHED / focus
+      if (hydratedUserIdRef.current === userId || hydratingUserIdRef.current === userId) {
+        return;
+      }
+
+      hydratingUserIdRef.current = userId;
+      activeUserIdRef.current = userId;
+      hasLocalMutationRef.current = false;
+      setSupabaseUserId(userId);
 
       const localScoped = loadSnapshot(userId);
       const localWithId: AppDataSnapshot = {
         ...localScoped,
         profile: { ...localScoped.profile, id: userId },
       };
+      snapshotRef.current = localWithId;
       setSnapshot(localWithId);
       setIsOnboardingOpen(!localWithId.profile.onboardingCompleted);
 
       const cloudData = await fetchFullWorkspaceFromSupabaseIfAuthenticated();
-      if (active && cloudData && activeUserIdRef.current === userId) {
+      if (hydratingUserIdRef.current === userId) {
+        hydratingUserIdRef.current = null;
+      }
+
+      if (!active || activeUserIdRef.current !== userId) return;
+
+      hydratedUserIdRef.current = userId;
+      if (cloudData && !hasLocalMutationRef.current && getPendingCloudWriteCount() === 0) {
         const nextSnap: AppDataSnapshot = {
           ...(cloudData as AppDataSnapshot),
           profile: {
@@ -338,6 +371,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             id: userId,
           },
         };
+        snapshotRef.current = nextSnap;
         setSnapshot(nextSnap);
         setIsOnboardingOpen(!nextSnap.profile.onboardingCompleted);
       }
@@ -345,9 +379,13 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const resetToGuest = () => {
       activeUserIdRef.current = null;
+      hydratedUserIdRef.current = null;
+      hydratingUserIdRef.current = null;
+      hasLocalMutationRef.current = false;
       setSupabaseUserId(null);
       setSupabaseUserEmail(null);
       const guestSnap = loadSnapshot(null);
+      snapshotRef.current = guestSnap;
       setSnapshot(guestSnap);
       setIsOnboardingOpen(!guestSnap.profile.onboardingCompleted);
       setSyncState('idle');
@@ -366,7 +404,9 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!active) return;
       if (session?.user) {
-        await applyAuthenticatedUser(session.user.id, session.user.email ?? null);
+        if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
+          await applyAuthenticatedUser(session.user.id, session.user.email ?? null);
+        }
       } else if (event === 'SIGNED_OUT') {
         resetToGuest();
       }
@@ -449,10 +489,27 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const newlyDue = activeReminders.filter((r) => !firedBrowserReminderKeys.has(r.key));
     if (newlyDue.length === 0) return;
 
+    const notifyAlert = async (alertTitle: string, startTime: string) => {
+      const body = `Scheduled at ${startTime}`;
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg && typeof reg.showNotification === 'function') {
+            await reg.showNotification(`LifeTrack Reminder: ${alertTitle}`, {
+              body,
+              icon: '/icon-192.png',
+            });
+            return;
+          }
+        }
+        new window.Notification(`LifeTrack Reminder: ${alertTitle}`, { body });
+      } catch {
+        // Mobile/Android PWAs disallow direct Notification constructor; in-app banner still displays
+      }
+    };
+
     for (const alert of newlyDue) {
-      new window.Notification(`LifeTrack Reminder: ${alert.title}`, {
-        body: `Scheduled at ${alert.startTime}`,
-      });
+      void notifyAlert(alert.title, alert.startTime);
     }
     setFiredBrowserReminderKeys((prev) => {
       const next = new Set(prev);
@@ -471,97 +528,98 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const requestNotificationPermission = useCallback(async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
-    const perm = await window.Notification.requestPermission();
-    setNotificationPermission(perm);
-  }, []);
-
-  const updateProfile = useCallback(async (patch: Partial<UserProfile>) => {
-    setSyncState('saving');
-    let nextProfile: UserProfile | null = null;
-    let nextStudyPortal: StudyPortalState | null = null;
-    let studyChanged = false;
-
-    setSnapshot((prev) => {
-      const merged: UserProfile = {
-        ...prev.profile,
-        ...patch,
-        dailyFocusHours:
-          patch.dailyStudyHours !== undefined && patch.dailyStudyHours !== null
-            ? patch.dailyStudyHours
-            : patch.dailyFocusHours ?? prev.profile.dailyFocusHours,
-        updatedAt: new Date().toISOString(),
-      };
-      nextProfile = merged;
-
-      const subjectById = new Map(merged.subjects.map((s) => [s.id, s]));
-      const subjectByName = new Map(
-        merged.subjects.map((s) => [s.name.trim().toLowerCase(), s])
-      );
-
-      let syncedCourses = prev.studyPortal.courses.map((course) => {
-        const matched =
-          subjectById.get(course.id) ??
-          subjectByName.get(course.name.trim().toLowerCase());
-        if (
-          matched &&
-          (matched.name !== course.name || matched.learningGoal !== course.learningGoal)
-        ) {
-          studyChanged = true;
-          return {
-            ...course,
-            name: matched.name,
-            learningGoal: matched.learningGoal || course.learningGoal,
-          };
-        }
-        return course;
-      });
-
-      if (patch.subjects !== undefined) {
-        const filtered = syncedCourses.filter(
-          (course) =>
-            subjectById.has(course.id) ||
-            subjectByName.has(course.name.trim().toLowerCase())
-        );
-        if (filtered.length !== syncedCourses.length) {
-          syncedCourses = filtered;
-          studyChanged = true;
-        }
-      }
-
-      const existingIds = new Set(syncedCourses.map((c) => c.id));
-      const existingNames = new Set(syncedCourses.map((c) => c.name.trim().toLowerCase()));
-      for (const subj of merged.subjects) {
-        if (!existingIds.has(subj.id) && !existingNames.has(subj.name.trim().toLowerCase())) {
-          syncedCourses.push({
-            id: subj.id,
-            name: subj.name,
-            code: '',
-            color: 'brand',
-            learningGoal: subj.learningGoal,
-            targetHoursPerWeek: 4,
-            chapters: [],
-            createdAt: new Date().toISOString(),
-          });
-          studyChanged = true;
-        }
-      }
-
-      const updatedStudy = studyChanged
-        ? { ...prev.studyPortal, courses: syncedCourses }
-        : prev.studyPortal;
-      nextStudyPortal = updatedStudy;
-
-      return { ...prev, profile: merged, studyPortal: updatedStudy };
-    });
-
-    if (nextProfile) {
-      const result = await syncProfileToSupabaseIfAuthenticated(nextProfile);
-      if (studyChanged && nextStudyPortal) {
-        await syncStudyWorkspaceToSupabase(nextStudyPortal);
-      }
-      setSyncState(result.synced ? 'saved-cloud' : 'saved-local');
+    try {
+      const perm = await window.Notification.requestPermission();
+      setNotificationPermission(perm);
+    } catch {
+      setNotificationPermission('denied');
     }
   }, []);
+
+  const updateProfile = useCallback(
+    async (patch: Partial<UserProfile>) => {
+      setSyncState('saving');
+      let studyChanged = false;
+
+      const nextSnap = commitSnapshot((prev) => {
+        const merged: UserProfile = {
+          ...prev.profile,
+          ...patch,
+          dailyFocusHours:
+            patch.dailyStudyHours !== undefined && patch.dailyStudyHours !== null
+              ? patch.dailyStudyHours
+              : patch.dailyFocusHours ?? prev.profile.dailyFocusHours,
+          updatedAt: new Date().toISOString(),
+        };
+
+        const subjectById = new Map(merged.subjects.map((s) => [s.id, s]));
+        const subjectByName = new Map(
+          merged.subjects.map((s) => [s.name.trim().toLowerCase(), s])
+        );
+
+        let syncedCourses = prev.studyPortal.courses.map((course) => {
+          const matched =
+            subjectById.get(course.id) ??
+            subjectByName.get(course.name.trim().toLowerCase());
+          if (
+            matched &&
+            (matched.name !== course.name || matched.learningGoal !== course.learningGoal)
+          ) {
+            studyChanged = true;
+            return {
+              ...course,
+              name: matched.name,
+              learningGoal: matched.learningGoal || course.learningGoal,
+            };
+          }
+          return course;
+        });
+
+        if (patch.subjects !== undefined) {
+          const filtered = syncedCourses.filter(
+            (course) =>
+              subjectById.has(course.id) ||
+              subjectByName.has(course.name.trim().toLowerCase())
+          );
+          if (filtered.length !== syncedCourses.length) {
+            syncedCourses = filtered;
+            studyChanged = true;
+          }
+        }
+
+        const existingIds = new Set(syncedCourses.map((c) => c.id));
+        const existingNames = new Set(syncedCourses.map((c) => c.name.trim().toLowerCase()));
+        for (const subj of merged.subjects) {
+          if (!existingIds.has(subj.id) && !existingNames.has(subj.name.trim().toLowerCase())) {
+            syncedCourses.push({
+              id: subj.id,
+              name: subj.name,
+              code: '',
+              color: 'brand',
+              learningGoal: subj.learningGoal,
+              targetHoursPerWeek: 4,
+              chapters: [],
+              createdAt: new Date().toISOString(),
+            });
+            studyChanged = true;
+          }
+        }
+
+        const updatedStudy = studyChanged
+          ? { ...prev.studyPortal, courses: syncedCourses }
+          : prev.studyPortal;
+
+        return { ...prev, profile: merged, studyPortal: updatedStudy };
+      });
+
+      const result = await syncProfileToSupabaseIfAuthenticated(nextSnap.profile);
+      if (studyChanged) {
+        await syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      }
+      setSyncState(result.synced ? 'saved-cloud' : 'saved-local');
+    },
+    [commitSnapshot]
+  );
 
   const completeOnboarding = useCallback(
     async (patch: Partial<UserProfile>) => {
@@ -588,12 +646,16 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (error) return { error: error.message };
       if (data.user && data.session) {
         activeUserIdRef.current = data.user.id;
+        hydratedUserIdRef.current = data.user.id;
+        hydratingUserIdRef.current = null;
+        hasLocalMutationRef.current = false;
         setSupabaseUserId(data.user.id);
         setSupabaseUserEmail(data.user.email ?? email);
         const scopedSnap: AppDataSnapshot = {
-          ...snapshot,
-          profile: { ...snapshot.profile, id: data.user.id },
+          ...snapshotRef.current,
+          profile: { ...snapshotRef.current.profile, id: data.user.id },
         };
+        snapshotRef.current = scopedSnap;
         setSnapshot(scopedSnap);
         await syncFullSnapshotToSupabase(scopedSnap);
         return { error: null };
@@ -603,16 +665,20 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         notice: 'Account created! Please confirm your email address, then sign in.',
       };
     },
-    [snapshot]
+    []
   );
 
   const signOutSupabase = useCallback(async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
     activeUserIdRef.current = null;
+    hydratedUserIdRef.current = null;
+    hydratingUserIdRef.current = null;
+    hasLocalMutationRef.current = false;
     setSupabaseUserId(null);
     setSupabaseUserEmail(null);
     const guestSnap = loadSnapshot(null);
+    snapshotRef.current = guestSnap;
     setSnapshot(guestSnap);
     setIsOnboardingOpen(!guestSnap.profile.onboardingCompleted);
     setSyncState('idle');
@@ -638,53 +704,63 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isActive: true,
         createdAt: new Date().toISOString(),
       };
-      setSnapshot((prev) => ({
+      commitSnapshot((prev) => ({
         ...prev,
         routineItems: [...prev.routineItems, newItem],
       }));
       void syncRoutineItemToSupabase(newItem);
     },
-    []
+    [commitSnapshot]
   );
 
-  const updateRoutineItem = useCallback((id: string, patch: Partial<RoutineItem>) => {
-    let updatedItem: RoutineItem | null = null;
-    setSnapshot((prev) => ({
-      ...prev,
-      routineItems: prev.routineItems.map((item) => {
-        if (item.id !== id) return item;
-        const merged = { ...item, ...patch };
-        merged.durationMinutes = computeDurationMinutes(merged.scheduledTime, merged.endTime);
-        updatedItem = merged;
-        return merged;
-      }),
-    }));
-    if (updatedItem) {
-      void syncRoutineItemToSupabase(updatedItem);
-    }
-  }, []);
-
-  const deleteRoutineItem = useCallback((id: string) => {
-    setSnapshot((prev) => {
-      const cleanedCompletions: Record<string, string[]> = {};
-      for (const [dateKey, ids] of Object.entries(prev.routineCompletions)) {
-        const filtered = ids.filter((itemId) => itemId !== id);
-        if (filtered.length > 0) cleanedCompletions[dateKey] = filtered;
-      }
-      return {
+  const updateRoutineItem = useCallback(
+    (id: string, patch: Partial<RoutineItem>) => {
+      let updatedItem: RoutineItem | null = null;
+      commitSnapshot((prev) => ({
         ...prev,
-        routineItems: prev.routineItems.filter((item) => item.id !== id),
-        routineCompletions: cleanedCompletions,
-        routineReschedules: prev.routineReschedules.filter((r) => r.routineItemId !== id),
-      };
-    });
-    void deleteRoutineItemFromSupabase(id);
-  }, []);
+        routineItems: prev.routineItems.map((item) => {
+          if (item.id !== id) return item;
+          const merged = { ...item, ...patch };
+          merged.durationMinutes = computeDurationMinutes(merged.scheduledTime, merged.endTime);
+          updatedItem = merged;
+          return merged;
+        }),
+      }));
+      if (updatedItem) {
+        void syncRoutineItemToSupabase(updatedItem);
+      }
+    },
+    [commitSnapshot]
+  );
+
+  const deleteRoutineItem = useCallback(
+    (id: string) => {
+      commitSnapshot((prev) => {
+        const cleanedCompletions: Record<string, string[]> = {};
+        for (const [dateKey, ids] of Object.entries(prev.routineCompletions)) {
+          const filtered = ids.filter((itemId) => itemId !== id);
+          if (filtered.length > 0) cleanedCompletions[dateKey] = filtered;
+        }
+        return {
+          ...prev,
+          routineItems: prev.routineItems.filter((item) => item.id !== id),
+          routineCompletions: cleanedCompletions,
+          routineReschedules: prev.routineReschedules.filter((r) => r.routineItemId !== id),
+        };
+      });
+      void deleteRoutineItemFromSupabase(id);
+    },
+    [commitSnapshot]
+  );
 
   const toggleRoutineCompletion = useCallback(
     (routineId: string, dateKey: string = selectedDate) => {
       let nextCompletedState = false;
-      setSnapshot((prev) => {
+      let targetRoutineItem: RoutineItem | undefined;
+      const syncedEvents: CalendarEvent[] = [];
+
+      commitSnapshot((prev) => {
+        targetRoutineItem = prev.routineItems.find((item) => item.id === routineId);
         const current = prev.routineCompletions[dateKey] ?? [];
         const exists = current.includes(routineId);
         nextCompletedState = !exists;
@@ -692,26 +768,40 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ? current.filter((id) => id !== routineId)
           : [...current, routineId];
 
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (ev.linkedRoutineId === routineId && ev.date === dateKey) {
+            const updated: CalendarEvent = {
+              ...ev,
+              completed: nextCompletedState,
+              completedAt: nextCompletedState ? new Date().toISOString() : undefined,
+            };
+            syncedEvents.push(updated);
+            return updated;
+          }
+          return ev;
+        });
+
         return {
           ...prev,
           routineCompletions: {
             ...prev.routineCompletions,
             [dateKey]: nextForDate,
           },
-          calendarEvents: prev.calendarEvents.map((ev) =>
-            ev.linkedRoutineId === routineId && ev.date === dateKey
-              ? {
-                  ...ev,
-                  completed: nextCompletedState,
-                  completedAt: nextCompletedState ? new Date().toISOString() : undefined,
-                }
-              : ev
-          ),
+          calendarEvents: nextEvents,
         };
       });
-      void syncRoutineCompletionToSupabase(routineId, dateKey, nextCompletedState);
+
+      void syncRoutineCompletionToSupabase(
+        routineId,
+        dateKey,
+        nextCompletedState,
+        targetRoutineItem
+      );
+      for (const ev of syncedEvents) {
+        void syncCalendarEventToSupabase(ev);
+      }
     },
-    [selectedDate]
+    [selectedDate, commitSnapshot]
   );
 
   const rescheduleRoutineItem = useCallback(
@@ -731,7 +821,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         endTime,
         createdAt: new Date().toISOString(),
       };
-      setSnapshot((prev) => ({
+      commitSnapshot((prev) => ({
         ...prev,
         routineReschedules: [
           ...prev.routineReschedules.filter(
@@ -742,7 +832,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }));
       void syncRoutineRescheduleToSupabase(entry);
     },
-    []
+    [commitSnapshot]
   );
 
   const addCalendarEvent = useCallback(
@@ -753,138 +843,170 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         completed: false,
         createdAt: new Date().toISOString(),
       };
-      setSnapshot((prev) => ({
+      commitSnapshot((prev) => ({
         ...prev,
         calendarEvents: [...prev.calendarEvents, newEvent],
       }));
       void syncCalendarEventToSupabase(newEvent);
     },
-    []
+    [commitSnapshot]
   );
 
-  const updateCalendarEvent = useCallback((id: string, patch: Partial<CalendarEvent>) => {
-    let updatedEvent: CalendarEvent | null = null;
-    setSnapshot((prev) => ({
-      ...prev,
-      calendarEvents: prev.calendarEvents.map((ev) => {
-        if (ev.id !== id) return ev;
-        updatedEvent = { ...ev, ...patch };
-        return updatedEvent;
-      }),
-    }));
-    if (updatedEvent) {
-      void syncCalendarEventToSupabase(updatedEvent);
-    }
-  }, []);
-
-  const deleteCalendarEvent = useCallback((id: string) => {
-    setSnapshot((prev) => ({
-      ...prev,
-      calendarEvents: prev.calendarEvents.filter((ev) => ev.id !== id),
-    }));
-    void deleteCalendarEventFromSupabase(id);
-  }, []);
-
-  const toggleCalendarEventCompletion = useCallback((eventId: string) => {
-    let updatedEvent: CalendarEvent | null = null;
-    let studyPortalChanged: StudyPortalState | null = null;
-    let nutritionChanged: NutritionState | null = null;
-
-    setSnapshot((prev) => {
-      const target = prev.calendarEvents.find((e) => e.id === eventId);
-      if (!target) return prev;
-      const nextDone = !target.completed;
-      updatedEvent = {
-        ...target,
-        completed: nextDone,
-        completedAt: nextDone ? new Date().toISOString() : undefined,
-      };
-
-      let nextCompletions = prev.routineCompletions;
-      if (target.linkedRoutineId) {
-        const curForDate = prev.routineCompletions[target.date] ?? [];
-        const updatedForDate = nextDone
-          ? Array.from(new Set([...curForDate, target.linkedRoutineId]))
-          : curForDate.filter((rid) => rid !== target.linkedRoutineId);
-        nextCompletions = {
-          ...prev.routineCompletions,
-          [target.date]: updatedForDate,
-        };
-        void syncRoutineCompletionToSupabase(target.linkedRoutineId, target.date, nextDone);
-      }
-
-      const nextRevisions = prev.studyPortal.revisions.map((rev) =>
-        rev.linkedEventId === eventId ? { ...rev, completed: nextDone } : rev
-      );
-      const nextExams = prev.studyPortal.exams.map((ex) =>
-        ex.linkedEventId === eventId ? { ...ex, completed: nextDone } : ex
-      );
-      const nextAssignments = prev.studyPortal.assignments.map((asg) =>
-        asg.linkedEventId === eventId
-          ? { ...asg, status: (nextDone ? 'completed' : 'todo') as AssignmentStatus }
-          : asg
-      );
-
-      studyPortalChanged = {
-        ...prev.studyPortal,
-        revisions: nextRevisions,
-        exams: nextExams,
-        assignments: nextAssignments,
-      };
-
-      let nextNutrition = prev.nutrition;
-      if (target.linkedMealId && prev.nutrition.dayPlans[target.date]) {
-        const plan = prev.nutrition.dayPlans[target.date];
-        nextNutrition = {
-          ...prev.nutrition,
-          dayPlans: {
-            ...prev.nutrition.dayPlans,
-            [target.date]: {
-              ...plan,
-              meals: plan.meals.map((m) =>
-                m.id === target.linkedMealId
-                  ? {
-                      ...m,
-                      logged: nextDone,
-                      loggedAt: nextDone ? new Date().toISOString() : undefined,
-                    }
-                  : m
-              ),
-            },
-          },
-        };
-        nutritionChanged = nextNutrition;
-      }
-
-      return {
+  const updateCalendarEvent = useCallback(
+    (id: string, patch: Partial<CalendarEvent>) => {
+      let updatedEvent: CalendarEvent | null = null;
+      commitSnapshot((prev) => ({
         ...prev,
-        routineCompletions: nextCompletions,
-        calendarEvents: prev.calendarEvents.map((ev) =>
-          ev.id === eventId ? updatedEvent! : ev
-        ),
-        studyPortal: studyPortalChanged,
-        nutrition: nextNutrition,
-      };
-    });
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-    if (studyPortalChanged) void syncStudyWorkspaceToSupabase(studyPortalChanged);
-    if (nutritionChanged) void syncNutritionWorkspaceToSupabase(nutritionChanged);
-  }, []);
+        calendarEvents: prev.calendarEvents.map((ev) => {
+          if (ev.id !== id) return ev;
+          updatedEvent = { ...ev, ...patch };
+          return updatedEvent;
+        }),
+      }));
+      if (updatedEvent) {
+        void syncCalendarEventToSupabase(updatedEvent);
+      }
+    },
+    [commitSnapshot]
+  );
+
+  const deleteCalendarEvent = useCallback(
+    (id: string) => {
+      commitSnapshot((prev) => ({
+        ...prev,
+        calendarEvents: prev.calendarEvents.filter((ev) => ev.id !== id),
+      }));
+      void deleteCalendarEventFromSupabase(id);
+    },
+    [commitSnapshot]
+  );
+
+  const toggleCalendarEventCompletion = useCallback(
+    (eventId: string) => {
+      let updatedEvent: CalendarEvent | null = null;
+      let linkedRoutineSync: {
+        routineId: string;
+        date: string;
+        done: boolean;
+        routineItem?: RoutineItem;
+      } | null = null;
+      let studyPortalChanged: StudyPortalState | null = null;
+      let nutritionChanged: NutritionState | null = null;
+
+      commitSnapshot((prev) => {
+        const target = prev.calendarEvents.find((e) => e.id === eventId);
+        if (!target) return prev;
+        const nextDone = !target.completed;
+        updatedEvent = {
+          ...target,
+          completed: nextDone,
+          completedAt: nextDone ? new Date().toISOString() : undefined,
+        };
+
+        let nextCompletions = prev.routineCompletions;
+        if (target.linkedRoutineId) {
+          const curForDate = prev.routineCompletions[target.date] ?? [];
+          const updatedForDate = nextDone
+            ? Array.from(new Set([...curForDate, target.linkedRoutineId]))
+            : curForDate.filter((rid) => rid !== target.linkedRoutineId);
+          nextCompletions = {
+            ...prev.routineCompletions,
+            [target.date]: updatedForDate,
+          };
+          linkedRoutineSync = {
+            routineId: target.linkedRoutineId,
+            date: target.date,
+            done: nextDone,
+            routineItem: prev.routineItems.find((item) => item.id === target.linkedRoutineId),
+          };
+        }
+
+        const nextRevisions = prev.studyPortal.revisions.map((rev) =>
+          rev.linkedEventId === eventId ? { ...rev, completed: nextDone } : rev
+        );
+        const nextExams = prev.studyPortal.exams.map((ex) =>
+          ex.linkedEventId === eventId ? { ...ex, completed: nextDone } : ex
+        );
+        const nextAssignments = prev.studyPortal.assignments.map((asg) =>
+          asg.linkedEventId === eventId
+            ? { ...asg, status: (nextDone ? 'completed' : 'todo') as AssignmentStatus }
+            : asg
+        );
+
+        studyPortalChanged = {
+          ...prev.studyPortal,
+          revisions: nextRevisions,
+          exams: nextExams,
+          assignments: nextAssignments,
+        };
+
+        let nextNutrition = prev.nutrition;
+        if (target.linkedMealId && prev.nutrition.dayPlans[target.date]) {
+          const plan = prev.nutrition.dayPlans[target.date];
+          nextNutrition = {
+            ...prev.nutrition,
+            dayPlans: {
+              ...prev.nutrition.dayPlans,
+              [target.date]: {
+                ...plan,
+                meals: plan.meals.map((m) =>
+                  m.id === target.linkedMealId
+                    ? {
+                        ...m,
+                        logged: nextDone,
+                        loggedAt: nextDone ? new Date().toISOString() : undefined,
+                      }
+                    : m
+                ),
+              },
+            },
+          };
+          nutritionChanged = nextNutrition;
+        }
+
+        return {
+          ...prev,
+          routineCompletions: nextCompletions,
+          calendarEvents: prev.calendarEvents.map((ev) =>
+            ev.id === eventId ? updatedEvent! : ev
+          ),
+          studyPortal: studyPortalChanged,
+          nutrition: nextNutrition,
+        };
+      });
+
+      if (linkedRoutineSync) {
+        const syncPayload = linkedRoutineSync as {
+          routineId: string;
+          date: string;
+          done: boolean;
+          routineItem?: RoutineItem;
+        };
+        void syncRoutineCompletionToSupabase(
+          syncPayload.routineId,
+          syncPayload.date,
+          syncPayload.done,
+          syncPayload.routineItem
+        );
+      }
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+      if (studyPortalChanged) void syncStudyWorkspaceToSupabase(studyPortalChanged);
+      if (nutritionChanged) void syncNutritionWorkspaceToSupabase(nutritionChanged);
+    },
+    [commitSnapshot]
+  );
 
   // --- Phase 4: Study Portal Helpers ---
 
   const updateStudyPortal = useCallback(
     (updater: (prev: StudyPortalState, snapshot: AppDataSnapshot) => StudyPortalState) => {
-      let nextStudy: StudyPortalState | null = null;
-      setSnapshot((prev) => {
-        nextStudy = updater(prev.studyPortal, prev);
-        return { ...prev, studyPortal: nextStudy };
-      });
-      if (nextStudy) {
-        void syncStudyWorkspaceToSupabase(nextStudy);
-      }
+      const nextSnap = commitSnapshot((prev) => ({
+        ...prev,
+        studyPortal: updater(prev.studyPortal, prev),
+      }));
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
     },
-    []
+    [commitSnapshot]
   );
 
   const addStudyCourse = useCallback(
@@ -906,75 +1028,78 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         chapters: [],
         createdAt: new Date().toISOString(),
       };
-      let nextStudy: StudyPortalState | null = null;
-      let nextProfile: UserProfile | null = null;
 
-      setSnapshot((prev) => {
-        nextStudy = { ...prev.studyPortal, courses: [...prev.studyPortal.courses, newCourse] };
-        nextProfile = {
+      const nextSnap = commitSnapshot((prev) => ({
+        ...prev,
+        studyPortal: {
+          ...prev.studyPortal,
+          courses: [...prev.studyPortal.courses, newCourse],
+        },
+        profile: {
           ...prev.profile,
           subjects: [
             ...prev.profile.subjects,
             { id, name: course.name, learningGoal: course.learningGoal || 'Build mastery' },
           ],
           updatedAt: new Date().toISOString(),
-        };
-        return { ...prev, profile: nextProfile, studyPortal: nextStudy };
-      });
+        },
+      }));
 
-      if (nextProfile) void syncProfileToSupabaseIfAuthenticated(nextProfile);
-      if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
+      void syncProfileToSupabaseIfAuthenticated(nextSnap.profile);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
     },
-    []
+    [commitSnapshot]
   );
 
-  const updateStudyCourse = useCallback((id: string, patch: Partial<StudyCourse>) => {
-    let nextStudy: StudyPortalState | null = null;
-    let nextProfile: UserProfile | null = null;
+  const updateStudyCourse = useCallback(
+    (id: string, patch: Partial<StudyCourse>) => {
+      const nextSnap = commitSnapshot((prev) => {
+        const courses = prev.studyPortal.courses.map((c) => (c.id === id ? { ...c, ...patch } : c));
+        return {
+          ...prev,
+          studyPortal: { ...prev.studyPortal, courses },
+          profile: {
+            ...prev.profile,
+            subjects: prev.profile.subjects.map((s) =>
+              s.id === id
+                ? {
+                    ...s,
+                    name: patch.name ?? s.name,
+                    learningGoal: patch.learningGoal ?? s.learningGoal,
+                  }
+                : s
+            ),
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
 
-    setSnapshot((prev) => {
-      const courses = prev.studyPortal.courses.map((c) => (c.id === id ? { ...c, ...patch } : c));
-      nextStudy = { ...prev.studyPortal, courses };
-      nextProfile = {
-        ...prev.profile,
-        subjects: prev.profile.subjects.map((s) =>
-          s.id === id
-            ? {
-                ...s,
-                name: patch.name ?? s.name,
-                learningGoal: patch.learningGoal ?? s.learningGoal,
-              }
-            : s
-        ),
-        updatedAt: new Date().toISOString(),
-      };
-      return { ...prev, profile: nextProfile, studyPortal: nextStudy };
-    });
+      void syncProfileToSupabaseIfAuthenticated(nextSnap.profile);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+    },
+    [commitSnapshot]
+  );
 
-    if (nextProfile) void syncProfileToSupabaseIfAuthenticated(nextProfile);
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-  }, []);
+  const deleteStudyCourse = useCallback(
+    (id: string) => {
+      const nextSnap = commitSnapshot((prev) => ({
+        ...prev,
+        studyPortal: {
+          ...prev.studyPortal,
+          courses: prev.studyPortal.courses.filter((c) => c.id !== id),
+        },
+        profile: {
+          ...prev.profile,
+          subjects: prev.profile.subjects.filter((s) => s.id !== id),
+          updatedAt: new Date().toISOString(),
+        },
+      }));
 
-  const deleteStudyCourse = useCallback((id: string) => {
-    let nextStudy: StudyPortalState | null = null;
-    let nextProfile: UserProfile | null = null;
-
-    setSnapshot((prev) => {
-      nextStudy = {
-        ...prev.studyPortal,
-        courses: prev.studyPortal.courses.filter((c) => c.id !== id),
-      };
-      nextProfile = {
-        ...prev.profile,
-        subjects: prev.profile.subjects.filter((s) => s.id !== id),
-        updatedAt: new Date().toISOString(),
-      };
-      return { ...prev, profile: nextProfile, studyPortal: nextStudy };
-    });
-
-    if (nextProfile) void syncProfileToSupabaseIfAuthenticated(nextProfile);
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-  }, []);
+      void syncProfileToSupabaseIfAuthenticated(nextSnap.profile);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+    },
+    [commitSnapshot]
+  );
 
   const addStudyChapter = useCallback(
     (courseId: string, title: string) => {
@@ -1126,10 +1251,9 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }) => {
       const assignmentId = generateId('asg');
       const eventId = input.addToCalendar ? generateId('ev') : undefined;
-      let nextStudy: StudyPortalState | null = null;
       let newEvent: CalendarEvent | null = null;
 
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const courseName =
           prev.studyPortal.courses.find((c) => c.id === input.courseId)?.name ?? 'Study';
         const assignment: StudyAssignment = {
@@ -1157,77 +1281,79 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             createdAt: new Date().toISOString(),
           };
         }
-        nextStudy = {
-          ...prev.studyPortal,
-          assignments: [...prev.studyPortal.assignments, assignment],
-        };
         return {
           ...prev,
-          studyPortal: nextStudy,
+          studyPortal: {
+            ...prev.studyPortal,
+            assignments: [...prev.studyPortal.assignments, assignment],
+          },
           calendarEvents: newEvent ? [...prev.calendarEvents, newEvent] : prev.calendarEvents,
         };
       });
 
-      if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
       if (newEvent) void syncCalendarEventToSupabase(newEvent);
     },
-    []
+    [commitSnapshot]
   );
 
-  const updateAssignmentStatus = useCallback((id: string, status: AssignmentStatus) => {
-    let nextStudy: StudyPortalState | null = null;
-    let updatedEvent: CalendarEvent | null = null;
+  const updateAssignmentStatus = useCallback(
+    (id: string, status: AssignmentStatus) => {
+      let updatedEvent: CalendarEvent | null = null;
 
-    setSnapshot((prev) => {
-      const target = prev.studyPortal.assignments.find((a) => a.id === id);
-      const isDone = status === 'completed';
-      nextStudy = {
-        ...prev.studyPortal,
-        assignments: prev.studyPortal.assignments.map((a) =>
-          a.id === id ? { ...a, status } : a
-        ),
-      };
-      const nextEvents = prev.calendarEvents.map((ev) => {
-        if (target?.linkedEventId && ev.id === target.linkedEventId) {
-          updatedEvent = {
-            ...ev,
-            completed: isDone,
-            completedAt: isDone ? new Date().toISOString() : undefined,
-          };
-          return updatedEvent;
-        }
-        return ev;
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.studyPortal.assignments.find((a) => a.id === id);
+        const isDone = status === 'completed';
+        const nextStudy: StudyPortalState = {
+          ...prev.studyPortal,
+          assignments: prev.studyPortal.assignments.map((a) =>
+            a.id === id ? { ...a, status } : a
+          ),
+        };
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (target?.linkedEventId && ev.id === target.linkedEventId) {
+            updatedEvent = {
+              ...ev,
+              completed: isDone,
+              completedAt: isDone ? new Date().toISOString() : undefined,
+            };
+            return updatedEvent;
+          }
+          return ev;
+        });
+        return { ...prev, studyPortal: nextStudy, calendarEvents: nextEvents };
       });
-      return { ...prev, studyPortal: nextStudy, calendarEvents: nextEvents };
-    });
 
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-  }, []);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+    },
+    [commitSnapshot]
+  );
 
-  const deleteAssignment = useCallback((id: string) => {
-    let nextStudy: StudyPortalState | null = null;
-    let removedEventId: string | undefined;
+  const deleteAssignment = useCallback(
+    (id: string) => {
+      let removedEventId: string | undefined;
 
-    setSnapshot((prev) => {
-      const target = prev.studyPortal.assignments.find((a) => a.id === id);
-      removedEventId = target?.linkedEventId;
-      nextStudy = {
-        ...prev.studyPortal,
-        assignments: prev.studyPortal.assignments.filter((a) => a.id !== id),
-      };
-      return {
-        ...prev,
-        studyPortal: nextStudy,
-        calendarEvents: removedEventId
-          ? prev.calendarEvents.filter((ev) => ev.id !== removedEventId)
-          : prev.calendarEvents,
-      };
-    });
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.studyPortal.assignments.find((a) => a.id === id);
+        removedEventId = target?.linkedEventId;
+        return {
+          ...prev,
+          studyPortal: {
+            ...prev.studyPortal,
+            assignments: prev.studyPortal.assignments.filter((a) => a.id !== id),
+          },
+          calendarEvents: removedEventId
+            ? prev.calendarEvents.filter((ev) => ev.id !== removedEventId)
+            : prev.calendarEvents,
+        };
+      });
 
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-    if (removedEventId) void deleteCalendarEventFromSupabase(removedEventId);
-  }, []);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      if (removedEventId) void deleteCalendarEventFromSupabase(removedEventId);
+    },
+    [commitSnapshot]
+  );
 
   const addExam = useCallback(
     (input: {
@@ -1241,10 +1367,9 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }) => {
       const examId = generateId('exm');
       const eventId = input.addToCalendar ? generateId('ev') : undefined;
-      let nextStudy: StudyPortalState | null = null;
       let newEvent: CalendarEvent | null = null;
 
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const courseName =
           prev.studyPortal.courses.find((c) => c.id === input.courseId)?.name ?? 'Exam';
         const exam: StudyExam = {
@@ -1273,78 +1398,80 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             createdAt: new Date().toISOString(),
           };
         }
-        nextStudy = {
-          ...prev.studyPortal,
-          exams: [...prev.studyPortal.exams, exam],
-        };
         return {
           ...prev,
-          studyPortal: nextStudy,
+          studyPortal: {
+            ...prev.studyPortal,
+            exams: [...prev.studyPortal.exams, exam],
+          },
           calendarEvents: newEvent ? [...prev.calendarEvents, newEvent] : prev.calendarEvents,
         };
       });
 
-      if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
       if (newEvent) void syncCalendarEventToSupabase(newEvent);
     },
-    []
+    [commitSnapshot]
   );
 
-  const toggleExamCompleted = useCallback((id: string) => {
-    let nextStudy: StudyPortalState | null = null;
-    let updatedEvent: CalendarEvent | null = null;
+  const toggleExamCompleted = useCallback(
+    (id: string) => {
+      let updatedEvent: CalendarEvent | null = null;
 
-    setSnapshot((prev) => {
-      const target = prev.studyPortal.exams.find((e) => e.id === id);
-      if (!target) return prev;
-      const nextDone = !target.completed;
-      nextStudy = {
-        ...prev.studyPortal,
-        exams: prev.studyPortal.exams.map((e) =>
-          e.id === id ? { ...e, completed: nextDone } : e
-        ),
-      };
-      const nextEvents = prev.calendarEvents.map((ev) => {
-        if (target.linkedEventId && ev.id === target.linkedEventId) {
-          updatedEvent = {
-            ...ev,
-            completed: nextDone,
-            completedAt: nextDone ? new Date().toISOString() : undefined,
-          };
-          return updatedEvent;
-        }
-        return ev;
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.studyPortal.exams.find((e) => e.id === id);
+        if (!target) return prev;
+        const nextDone = !target.completed;
+        const nextStudy: StudyPortalState = {
+          ...prev.studyPortal,
+          exams: prev.studyPortal.exams.map((e) =>
+            e.id === id ? { ...e, completed: nextDone } : e
+          ),
+        };
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (target.linkedEventId && ev.id === target.linkedEventId) {
+            updatedEvent = {
+              ...ev,
+              completed: nextDone,
+              completedAt: nextDone ? new Date().toISOString() : undefined,
+            };
+            return updatedEvent;
+          }
+          return ev;
+        });
+        return { ...prev, studyPortal: nextStudy, calendarEvents: nextEvents };
       });
-      return { ...prev, studyPortal: nextStudy, calendarEvents: nextEvents };
-    });
 
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-  }, []);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+    },
+    [commitSnapshot]
+  );
 
-  const deleteExam = useCallback((id: string) => {
-    let nextStudy: StudyPortalState | null = null;
-    let removedEventId: string | undefined;
+  const deleteExam = useCallback(
+    (id: string) => {
+      let removedEventId: string | undefined;
 
-    setSnapshot((prev) => {
-      const target = prev.studyPortal.exams.find((e) => e.id === id);
-      removedEventId = target?.linkedEventId;
-      nextStudy = {
-        ...prev.studyPortal,
-        exams: prev.studyPortal.exams.filter((e) => e.id !== id),
-      };
-      return {
-        ...prev,
-        studyPortal: nextStudy,
-        calendarEvents: removedEventId
-          ? prev.calendarEvents.filter((ev) => ev.id !== removedEventId)
-          : prev.calendarEvents,
-      };
-    });
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.studyPortal.exams.find((e) => e.id === id);
+        removedEventId = target?.linkedEventId;
+        return {
+          ...prev,
+          studyPortal: {
+            ...prev.studyPortal,
+            exams: prev.studyPortal.exams.filter((e) => e.id !== id),
+          },
+          calendarEvents: removedEventId
+            ? prev.calendarEvents.filter((ev) => ev.id !== removedEventId)
+            : prev.calendarEvents,
+        };
+      });
 
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-    if (removedEventId) void deleteCalendarEventFromSupabase(removedEventId);
-  }, []);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      if (removedEventId) void deleteCalendarEventFromSupabase(removedEventId);
+    },
+    [commitSnapshot]
+  );
 
   const scheduleRevision = useCallback(
     (input: {
@@ -1357,10 +1484,9 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }) => {
       const revId = generateId('rev');
       const eventId = generateId('ev');
-      let nextStudy: StudyPortalState | null = null;
       let newEvent: CalendarEvent | null = null;
 
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const courseName =
           prev.studyPortal.courses.find((c) => c.id === input.courseId)?.name ?? 'Study';
         const rev: StudyPortalState['revisions'][number] = {
@@ -1387,78 +1513,80 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           reminderMinutesBefore: 10,
           createdAt: new Date().toISOString(),
         };
-        nextStudy = {
-          ...prev.studyPortal,
-          revisions: [...prev.studyPortal.revisions, rev],
-        };
         return {
           ...prev,
-          studyPortal: nextStudy,
+          studyPortal: {
+            ...prev.studyPortal,
+            revisions: [...prev.studyPortal.revisions, rev],
+          },
           calendarEvents: [...prev.calendarEvents, newEvent],
         };
       });
 
-      if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
       if (newEvent) void syncCalendarEventToSupabase(newEvent);
     },
-    []
+    [commitSnapshot]
   );
 
-  const toggleRevisionCompleted = useCallback((id: string) => {
-    let nextStudy: StudyPortalState | null = null;
-    let updatedEvent: CalendarEvent | null = null;
+  const toggleRevisionCompleted = useCallback(
+    (id: string) => {
+      let updatedEvent: CalendarEvent | null = null;
 
-    setSnapshot((prev) => {
-      const target = prev.studyPortal.revisions.find((r) => r.id === id);
-      if (!target) return prev;
-      const nextDone = !target.completed;
-      nextStudy = {
-        ...prev.studyPortal,
-        revisions: prev.studyPortal.revisions.map((r) =>
-          r.id === id ? { ...r, completed: nextDone } : r
-        ),
-      };
-      const nextEvents = prev.calendarEvents.map((ev) => {
-        if (target.linkedEventId && ev.id === target.linkedEventId) {
-          updatedEvent = {
-            ...ev,
-            completed: nextDone,
-            completedAt: nextDone ? new Date().toISOString() : undefined,
-          };
-          return updatedEvent;
-        }
-        return ev;
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.studyPortal.revisions.find((r) => r.id === id);
+        if (!target) return prev;
+        const nextDone = !target.completed;
+        const nextStudy: StudyPortalState = {
+          ...prev.studyPortal,
+          revisions: prev.studyPortal.revisions.map((r) =>
+            r.id === id ? { ...r, completed: nextDone } : r
+          ),
+        };
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (target.linkedEventId && ev.id === target.linkedEventId) {
+            updatedEvent = {
+              ...ev,
+              completed: nextDone,
+              completedAt: nextDone ? new Date().toISOString() : undefined,
+            };
+            return updatedEvent;
+          }
+          return ev;
+        });
+        return { ...prev, studyPortal: nextStudy, calendarEvents: nextEvents };
       });
-      return { ...prev, studyPortal: nextStudy, calendarEvents: nextEvents };
-    });
 
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-  }, []);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+    },
+    [commitSnapshot]
+  );
 
-  const deleteRevision = useCallback((id: string) => {
-    let nextStudy: StudyPortalState | null = null;
-    let removedEventId: string | undefined;
+  const deleteRevision = useCallback(
+    (id: string) => {
+      let removedEventId: string | undefined;
 
-    setSnapshot((prev) => {
-      const target = prev.studyPortal.revisions.find((r) => r.id === id);
-      removedEventId = target?.linkedEventId;
-      nextStudy = {
-        ...prev.studyPortal,
-        revisions: prev.studyPortal.revisions.filter((r) => r.id !== id),
-      };
-      return {
-        ...prev,
-        studyPortal: nextStudy,
-        calendarEvents: removedEventId
-          ? prev.calendarEvents.filter((ev) => ev.id !== removedEventId)
-          : prev.calendarEvents,
-      };
-    });
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.studyPortal.revisions.find((r) => r.id === id);
+        removedEventId = target?.linkedEventId;
+        return {
+          ...prev,
+          studyPortal: {
+            ...prev.studyPortal,
+            revisions: prev.studyPortal.revisions.filter((r) => r.id !== id),
+          },
+          calendarEvents: removedEventId
+            ? prev.calendarEvents.filter((ev) => ev.id !== removedEventId)
+            : prev.calendarEvents,
+        };
+      });
 
-    if (nextStudy) void syncStudyWorkspaceToSupabase(nextStudy);
-    if (removedEventId) void deleteCalendarEventFromSupabase(removedEventId);
-  }, []);
+      void syncStudyWorkspaceToSupabase(nextSnap.studyPortal);
+      if (removedEventId) void deleteCalendarEventFromSupabase(removedEventId);
+    },
+    [commitSnapshot]
+  );
 
   const addSkill = useCallback(
     (input: { name: string; category: string; targetHours: number }) => {
@@ -1546,14 +1674,13 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const updateNutrition = useCallback(
     (updater: (prev: NutritionState, full: AppDataSnapshot) => NutritionState) => {
-      let nextNut: NutritionState | null = null;
-      setSnapshot((prev) => {
-        nextNut = updater(prev.nutrition, prev);
-        return { ...prev, nutrition: nextNut };
-      });
-      if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
+      const nextSnap = commitSnapshot((prev) => ({
+        ...prev,
+        nutrition: updater(prev.nutrition, prev),
+      }));
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
     },
-    []
+    [commitSnapshot]
   );
 
   const getEffectiveDayPlan = useCallback(
@@ -1576,8 +1703,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const mutateDayPlan = useCallback(
     (dateKey: string, mutator: (plan: NutritionDayPlan, allFoods: FoodItem[]) => NutritionDayPlan) => {
-      let nextNut: NutritionState | null = null;
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
         const allFoods = getAllFoods(prev.nutrition.customFoods);
         const basePlan =
@@ -1591,26 +1717,27 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             0
           );
         const updatedPlan = mutator(basePlan, allFoods);
-        nextNut = {
-          ...prev.nutrition,
-          dayPlans: {
-            ...prev.nutrition.dayPlans,
-            [dateKey]: updatedPlan,
+        return {
+          ...prev,
+          nutrition: {
+            ...prev.nutrition,
+            dayPlans: {
+              ...prev.nutrition.dayPlans,
+              [dateKey]: updatedPlan,
+            },
           },
         };
-        return { ...prev, nutrition: nextNut };
       });
-      if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
     },
-    []
+    [commitSnapshot]
   );
 
   const regenerateNutritionDayPlan = useCallback(
     (dateKey: string, variantSeed: number) => {
-      let nextNut: NutritionState | null = null;
       const updatedEvents: CalendarEvent[] = [];
 
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
         const allFoods = getAllFoods(prev.nutrition.customFoods);
         const foodMap = new Map(allFoods.map((f) => [f.id, f]));
@@ -1631,7 +1758,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return m;
           });
         }
-        nextNut = {
+        const nextNut: NutritionState = {
           ...prev.nutrition,
           dayPlans: { ...prev.nutrition.dayPlans, [dateKey]: generated },
         };
@@ -1663,18 +1790,17 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
       });
-      if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
       for (const ev of updatedEvents) void syncCalendarEventToSupabase(ev);
     },
-    []
+    [commitSnapshot]
   );
 
   const replaceMealInPlan = useCallback(
     (dateKey: string, mealId: string, newFoodId: string) => {
       let updatedEvent: CalendarEvent | null = null;
-      let nextNut: NutritionState | null = null;
 
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
         const allFoods = getAllFoods(prev.nutrition.customFoods);
         const basePlan =
@@ -1698,7 +1824,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ),
         };
 
-        nextNut = {
+        const nextNut: NutritionState = {
           ...prev.nutrition,
           dayPlans: { ...prev.nutrition.dayPlans, [dateKey]: updatedPlan },
         };
@@ -1717,124 +1843,128 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
       });
 
-      if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
       if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
     },
-    []
+    [commitSnapshot]
   );
 
-  const updateMealPortion = useCallback((dateKey: string, mealId: string, portionMultiplier: number) => {
-    const clamped = Math.max(0.5, Math.min(3, Math.round(portionMultiplier * 4) / 4));
-    let nextNut: NutritionState | null = null;
-    let updatedEvent: CalendarEvent | null = null;
+  const updateMealPortion = useCallback(
+    (dateKey: string, mealId: string, portionMultiplier: number) => {
+      const clamped = Math.max(0.5, Math.min(3, Math.round(portionMultiplier * 4) / 4));
+      let updatedEvent: CalendarEvent | null = null;
 
-    setSnapshot((prev) => {
-      const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
-      const allFoods = getAllFoods(prev.nutrition.customFoods);
-      const basePlan =
-        prev.nutrition.dayPlans[dateKey] ??
-        generateDailyMealPlan(
-          dateKey,
-          prev.profile,
-          diet,
-          allFoods,
-          prev.nutrition.favoriteFoodIds,
-          0
-        );
+      const nextSnap = commitSnapshot((prev) => {
+        const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
+        const allFoods = getAllFoods(prev.nutrition.customFoods);
+        const basePlan =
+          prev.nutrition.dayPlans[dateKey] ??
+          generateDailyMealPlan(
+            dateKey,
+            prev.profile,
+            diet,
+            allFoods,
+            prev.nutrition.favoriteFoodIds,
+            0
+          );
 
-      const targetMeal = basePlan.meals.find((m) => m.id === mealId);
-      const food = targetMeal ? allFoods.find((f) => f.id === targetMeal.foodId) : undefined;
+        const targetMeal = basePlan.meals.find((m) => m.id === mealId);
+        const food = targetMeal ? allFoods.find((f) => f.id === targetMeal.foodId) : undefined;
 
-      const updatedPlan: NutritionDayPlan = {
-        ...basePlan,
-        meals: basePlan.meals.map((m) =>
-          m.id === mealId ? { ...m, portionMultiplier: clamped } : m
-        ),
-      };
+        const updatedPlan: NutritionDayPlan = {
+          ...basePlan,
+          meals: basePlan.meals.map((m) =>
+            m.id === mealId ? { ...m, portionMultiplier: clamped } : m
+          ),
+        };
 
-      nextNut = {
-        ...prev.nutrition,
-        dayPlans: { ...prev.nutrition.dayPlans, [dateKey]: updatedPlan },
-      };
+        const nextNut: NutritionState = {
+          ...prev.nutrition,
+          dayPlans: { ...prev.nutrition.dayPlans, [dateKey]: updatedPlan },
+        };
 
-      const nextEvents = prev.calendarEvents.map((ev) => {
-        if (targetMeal?.linkedEventId && ev.id === targetMeal.linkedEventId && food) {
-          updatedEvent = {
-            ...ev,
-            notes: `${clamped}x (${food.portionLabel}) • ${Math.round(
-              food.calories * clamped
-            )} kcal, ${Math.round(food.proteinG * clamped)}g protein`,
-          };
-          return updatedEvent;
-        }
-        return ev;
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (targetMeal?.linkedEventId && ev.id === targetMeal.linkedEventId && food) {
+            updatedEvent = {
+              ...ev,
+              notes: `${clamped}x (${food.portionLabel}) • ${Math.round(
+                food.calories * clamped
+              )} kcal, ${Math.round(food.proteinG * clamped)}g protein`,
+            };
+            return updatedEvent;
+          }
+          return ev;
+        });
+
+        return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
       });
 
-      return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
-    });
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+    },
+    [commitSnapshot]
+  );
 
-    if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-  }, []);
+  const toggleMealLogged = useCallback(
+    (dateKey: string, mealId: string) => {
+      let updatedEvent: CalendarEvent | null = null;
 
-  const toggleMealLogged = useCallback((dateKey: string, mealId: string) => {
-    let nextNut: NutritionState | null = null;
-    let updatedEvent: CalendarEvent | null = null;
+      const nextSnap = commitSnapshot((prev) => {
+        const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
+        const allFoods = getAllFoods(prev.nutrition.customFoods);
+        const basePlan =
+          prev.nutrition.dayPlans[dateKey] ??
+          generateDailyMealPlan(
+            dateKey,
+            prev.profile,
+            diet,
+            allFoods,
+            prev.nutrition.favoriteFoodIds,
+            0
+          );
 
-    setSnapshot((prev) => {
-      const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
-      const allFoods = getAllFoods(prev.nutrition.customFoods);
-      const basePlan =
-        prev.nutrition.dayPlans[dateKey] ??
-        generateDailyMealPlan(
-          dateKey,
-          prev.profile,
-          diet,
-          allFoods,
-          prev.nutrition.favoriteFoodIds,
-          0
-        );
+        let nextDone = false;
+        let linkedEventId: string | undefined;
 
-      let nextDone = false;
-      let linkedEventId: string | undefined;
+        const updatedPlan: NutritionDayPlan = {
+          ...basePlan,
+          meals: basePlan.meals.map((m) => {
+            if (m.id !== mealId) return m;
+            nextDone = !m.logged;
+            linkedEventId = m.linkedEventId;
+            return {
+              ...m,
+              logged: nextDone,
+              loggedAt: nextDone ? new Date().toISOString() : undefined,
+            };
+          }),
+        };
 
-      const updatedPlan: NutritionDayPlan = {
-        ...basePlan,
-        meals: basePlan.meals.map((m) => {
-          if (m.id !== mealId) return m;
-          nextDone = !m.logged;
-          linkedEventId = m.linkedEventId;
-          return {
-            ...m,
-            logged: nextDone,
-            loggedAt: nextDone ? new Date().toISOString() : undefined,
-          };
-        }),
-      };
+        const nextNut: NutritionState = {
+          ...prev.nutrition,
+          dayPlans: { ...prev.nutrition.dayPlans, [dateKey]: updatedPlan },
+        };
 
-      nextNut = {
-        ...prev.nutrition,
-        dayPlans: { ...prev.nutrition.dayPlans, [dateKey]: updatedPlan },
-      };
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (linkedEventId && ev.id === linkedEventId) {
+            updatedEvent = {
+              ...ev,
+              completed: nextDone,
+              completedAt: nextDone ? new Date().toISOString() : undefined,
+            };
+            return updatedEvent;
+          }
+          return ev;
+        });
 
-      const nextEvents = prev.calendarEvents.map((ev) => {
-        if (linkedEventId && ev.id === linkedEventId) {
-          updatedEvent = {
-            ...ev,
-            completed: nextDone,
-            completedAt: nextDone ? new Date().toISOString() : undefined,
-          };
-          return updatedEvent;
-        }
-        return ev;
+        return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
       });
 
-      return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
-    });
-
-    if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-  }, []);
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+    },
+    [commitSnapshot]
+  );
 
   const logFoodToMealSlot = useCallback(
     (dateKey: string, slot: MealSlot, foodId: string, portionMultiplier: number = 1) => {
@@ -1874,8 +2004,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const deleteCustomFood = useCallback(
     (foodId: string) => {
-      let nextNut: NutritionState | null = null;
-      setSnapshot((prev) => {
+      const nextSnap = commitSnapshot((prev) => {
         const remainingCustom = prev.nutrition.customFoods.filter((f) => f.id !== foodId);
         const remainingAll = getAllFoods(remainingCustom);
         const cleanedDayPlans: Record<string, NutritionDayPlan> = {};
@@ -1892,17 +2021,19 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           };
         }
 
-        nextNut = {
-          ...prev.nutrition,
-          customFoods: remainingCustom,
-          favoriteFoodIds: prev.nutrition.favoriteFoodIds.filter((id) => id !== foodId),
-          dayPlans: cleanedDayPlans,
+        return {
+          ...prev,
+          nutrition: {
+            ...prev.nutrition,
+            customFoods: remainingCustom,
+            favoriteFoodIds: prev.nutrition.favoriteFoodIds.filter((id) => id !== foodId),
+            dayPlans: cleanedDayPlans,
+          },
         };
-        return { ...prev, nutrition: nextNut };
       });
-      if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
     },
-    []
+    [commitSnapshot]
   );
 
   const toggleFavoriteFood = useCallback(
@@ -1993,100 +2124,103 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }));
   }, [updateNutrition]);
 
-  const syncMealPlanToCalendar = useCallback((dateKey: string) => {
-    let nextNut: NutritionState | null = null;
-    const syncedEvents: CalendarEvent[] = [];
+  const syncMealPlanToCalendar = useCallback(
+    (dateKey: string) => {
+      const syncedEvents: CalendarEvent[] = [];
 
-    setSnapshot((prev) => {
-      const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
-      const allFoods = getAllFoods(prev.nutrition.customFoods);
-      const foodMap = new Map(allFoods.map((f) => [f.id, f]));
-      const basePlan =
-        prev.nutrition.dayPlans[dateKey] ??
-        generateDailyMealPlan(
-          dateKey,
-          prev.profile,
-          diet,
-          allFoods,
-          prev.nutrition.favoriteFoodIds,
-          0
-        );
+      const nextSnap = commitSnapshot((prev) => {
+        const diet = resolveEffectiveDiet(prev.profile, prev.nutrition.dietOverride);
+        const allFoods = getAllFoods(prev.nutrition.customFoods);
+        const foodMap = new Map(allFoods.map((f) => [f.id, f]));
+        const basePlan =
+          prev.nutrition.dayPlans[dateKey] ??
+          generateDailyMealPlan(
+            dateKey,
+            prev.profile,
+            diet,
+            allFoods,
+            prev.nutrition.favoriteFoodIds,
+            0
+          );
 
-      let nextEvents = [...prev.calendarEvents];
-      const updatedMeals = basePlan.meals.map((meal) => {
-        const food = foodMap.get(meal.foodId);
-        const slotMeta = MEAL_SLOT_META[meal.slot];
-        const title = `${slotMeta.label}: ${food?.name ?? 'Meal'}`;
-        const notes = food
-          ? `${meal.portionMultiplier}x (${food.portionLabel}) • ${Math.round(
-              food.calories * meal.portionMultiplier
-            )} kcal, ${Math.round(food.proteinG * meal.portionMultiplier)}g protein`
-          : '';
+        let nextEvents = [...prev.calendarEvents];
+        const updatedMeals = basePlan.meals.map((meal) => {
+          const food = foodMap.get(meal.foodId);
+          const slotMeta = MEAL_SLOT_META[meal.slot];
+          const title = `${slotMeta.label}: ${food?.name ?? 'Meal'}`;
+          const notes = food
+            ? `${meal.portionMultiplier}x (${food.portionLabel}) • ${Math.round(
+                food.calories * meal.portionMultiplier
+              )} kcal, ${Math.round(food.proteinG * meal.portionMultiplier)}g protein`
+            : '';
 
-        if (meal.linkedEventId && nextEvents.some((ev) => ev.id === meal.linkedEventId)) {
-          nextEvents = nextEvents.map((ev) => {
-            if (ev.id !== meal.linkedEventId) return ev;
-            const updated: CalendarEvent = {
-              ...ev,
-              title,
-              notes,
-              completed: meal.logged,
-            };
-            syncedEvents.push(updated);
-            return updated;
-          });
-          return meal;
-        }
+          if (meal.linkedEventId && nextEvents.some((ev) => ev.id === meal.linkedEventId)) {
+            nextEvents = nextEvents.map((ev) => {
+              if (ev.id !== meal.linkedEventId) return ev;
+              const updated: CalendarEvent = {
+                ...ev,
+                title,
+                notes,
+                completed: meal.logged,
+              };
+              syncedEvents.push(updated);
+              return updated;
+            });
+            return meal;
+          }
 
-        const eventId = generateId('ev');
-        const created: CalendarEvent = {
-          id: eventId,
-          title,
-          date: dateKey,
-          startTime: slotMeta.defaultStart,
-          endTime: slotMeta.defaultEnd,
-          category: 'nutrition',
-          notes,
-          completed: meal.logged,
-          completedAt: meal.logged ? meal.loggedAt : undefined,
-          reminderMinutesBefore: 10,
-          linkedMealId: meal.id,
-          createdAt: new Date().toISOString(),
+          const eventId = generateId('ev');
+          const created: CalendarEvent = {
+            id: eventId,
+            title,
+            date: dateKey,
+            startTime: slotMeta.defaultStart,
+            endTime: slotMeta.defaultEnd,
+            category: 'nutrition',
+            notes,
+            completed: meal.logged,
+            completedAt: meal.logged ? meal.loggedAt : undefined,
+            reminderMinutesBefore: 10,
+            linkedMealId: meal.id,
+            createdAt: new Date().toISOString(),
+          };
+          nextEvents.push(created);
+          syncedEvents.push(created);
+          return { ...meal, linkedEventId: eventId };
+        });
+
+        return {
+          ...prev,
+          nutrition: {
+            ...prev.nutrition,
+            dayPlans: {
+              ...prev.nutrition.dayPlans,
+              [dateKey]: { ...basePlan, meals: updatedMeals },
+            },
+          },
+          calendarEvents: nextEvents,
         };
-        nextEvents.push(created);
-        syncedEvents.push(created);
-        return { ...meal, linkedEventId: eventId };
       });
 
-      nextNut = {
-        ...prev.nutrition,
-        dayPlans: {
-          ...prev.nutrition.dayPlans,
-          [dateKey]: { ...basePlan, meals: updatedMeals },
-        },
-      };
-
-      return { ...prev, nutrition: nextNut, calendarEvents: nextEvents };
-    });
-
-    if (nextNut) void syncNutritionWorkspaceToSupabase(nextNut);
-    for (const ev of syncedEvents) {
-      void syncCalendarEventToSupabase(ev);
-    }
-  }, []);
+      void syncNutritionWorkspaceToSupabase(nextSnap.nutrition);
+      for (const ev of syncedEvents) {
+        void syncCalendarEventToSupabase(ev);
+      }
+    },
+    [commitSnapshot]
+  );
 
   // --- Phase 6: Home Workout & Fitness Actions ---
 
   const updateFitness = useCallback(
     (updater: (prev: FitnessState, full: AppDataSnapshot) => FitnessState) => {
-      let nextFit: FitnessState | null = null;
-      setSnapshot((prev) => {
-        nextFit = updater(prev.fitness, prev);
-        return { ...prev, fitness: nextFit };
-      });
-      if (nextFit) void syncFitnessWorkspaceToSupabase(nextFit);
+      const nextSnap = commitSnapshot((prev) => ({
+        ...prev,
+        fitness: updater(prev.fitness, prev),
+      }));
+      void syncFitnessWorkspaceToSupabase(nextSnap.fitness);
     },
-    []
+    [commitSnapshot]
   );
 
   const setPreferredWorkoutTime = useCallback(
@@ -2106,15 +2240,19 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [updateFitness]
   );
 
-  const startWorkout = useCallback((dateKey: string, workoutType: WorkoutType) => {
-    let nextFit: FitnessState | null = null;
-    setSnapshot((prev) => {
-      const draft = createWorkoutDraft(dateKey, workoutType, prev.profile);
-      nextFit = { ...prev.fitness, activeDraft: draft };
-      return { ...prev, fitness: nextFit };
-    });
-    if (nextFit) void syncFitnessWorkspaceToSupabase(nextFit);
-  }, []);
+  const startWorkout = useCallback(
+    (dateKey: string, workoutType: WorkoutType) => {
+      const nextSnap = commitSnapshot((prev) => {
+        const draft = createWorkoutDraft(dateKey, workoutType, prev.profile);
+        return {
+          ...prev,
+          fitness: { ...prev.fitness, activeDraft: draft },
+        };
+      });
+      void syncFitnessWorkspaceToSupabase(nextSnap.fitness);
+    },
+    [commitSnapshot]
+  );
 
   const mutateDraft = useCallback(
     (mutator: (draft: ActiveWorkoutDraft) => ActiveWorkoutDraft) => {
@@ -2130,21 +2268,24 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     mutateDraft((d) => ({ ...d, isPaused: !d.isPaused }));
   }, [mutateDraft]);
 
-  const incrementWorkoutElapsed = useCallback((seconds: number) => {
-    setSnapshot((prev) => {
-      if (!prev.fitness.activeDraft || prev.fitness.activeDraft.isPaused) return prev;
-      return {
-        ...prev,
-        fitness: {
-          ...prev.fitness,
-          activeDraft: {
-            ...prev.fitness.activeDraft,
-            elapsedSeconds: prev.fitness.activeDraft.elapsedSeconds + seconds,
+  const incrementWorkoutElapsed = useCallback(
+    (seconds: number) => {
+      commitSnapshot((prev) => {
+        if (!prev.fitness.activeDraft || prev.fitness.activeDraft.isPaused) return prev;
+        return {
+          ...prev,
+          fitness: {
+            ...prev.fitness,
+            activeDraft: {
+              ...prev.fitness.activeDraft,
+              elapsedSeconds: prev.fitness.activeDraft.elapsedSeconds + seconds,
+            },
           },
-        },
-      };
-    });
-  }, []);
+        };
+      });
+    },
+    [commitSnapshot]
+  );
 
   const discardWorkoutDraft = useCallback(() => {
     updateFitness((f) => ({ ...f, activeDraft: null }));
@@ -2264,216 +2405,227 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [mutateDraft]
   );
 
-  const completeAndSaveWorkout = useCallback((notes: string): WorkoutSessionLog | null => {
-    let savedLog: WorkoutSessionLog | null = null;
-    let nextFit: FitnessState | null = null;
-    let syncedEvent: CalendarEvent | null = null;
+  const completeAndSaveWorkout = useCallback(
+    (notes: string): WorkoutSessionLog | null => {
+      let savedLog: WorkoutSessionLog | null = null;
+      let syncedEvent: CalendarEvent | null = null;
 
-    setSnapshot((prev) => {
-      const draft = prev.fitness.activeDraft;
-      if (!draft) return prev;
+      const nextSnap = commitSnapshot((prev) => {
+        const draft = prev.fitness.activeDraft;
+        if (!draft) return prev;
 
-      let totalSets = 0;
-      let totalReps = 0;
-      let totalVolume = 0;
-      for (const ex of draft.exercises) {
-        for (const s of ex.sets) {
-          if (!s.completed) continue;
-          totalSets += 1;
-          totalReps += s.actualReps;
-          totalVolume += s.weightKg * s.actualReps;
-        }
-      }
-
-      const estimatedMins = WORKOUT_TYPE_META[draft.workoutType].estimatedMinutes;
-      const durationMinutes =
-        draft.elapsedSeconds >= 60
-          ? Math.round(draft.elapsedSeconds / 60)
-          : estimatedMins;
-
-      const existingCalEv = prev.calendarEvents.find(
-        (ev) => ev.date === draft.date && ev.category === 'fitness'
-      );
-
-      let nextEvents = [...prev.calendarEvents];
-      let linkedEventId = existingCalEv?.id;
-
-      if (existingCalEv) {
-        nextEvents = nextEvents.map((ev) => {
-          if (ev.id !== existingCalEv.id) return ev;
-          syncedEvent = {
-            ...ev,
-            title: draft.title,
-            completed: true,
-            completedAt: new Date().toISOString(),
-            linkedWorkoutDate: draft.date,
-          };
-          return syncedEvent;
-        });
-      } else {
-        const start = prev.fitness.preferredWorkoutTime || '18:00';
-        const end = computeEndTime(start, durationMinutes);
-        linkedEventId = generateId('ev');
-        syncedEvent = {
-          id: linkedEventId,
-          title: draft.title,
-          date: draft.date,
-          startTime: start,
-          endTime: end,
-          category: 'fitness',
-          notes: `${totalSets} sets • ${totalReps} reps${
-            totalVolume > 0 ? ` • ${Math.round(totalVolume)} kg volume` : ''
-          }`,
-          completed: true,
-          completedAt: new Date().toISOString(),
-          reminderMinutesBefore: 15,
-          linkedWorkoutDate: draft.date,
-          createdAt: new Date().toISOString(),
-        };
-        nextEvents.push(syncedEvent);
-      }
-
-      savedLog = {
-        id: generateId('wk'),
-        date: draft.date,
-        workoutType: draft.workoutType,
-        title: draft.title,
-        durationMinutes,
-        exercises: draft.exercises,
-        warmupCompleted: draft.warmupDoneIds.length > 0,
-        cooldownCompleted: draft.cooldownDoneIds.length > 0,
-        totalSetsCompleted: totalSets,
-        totalRepsCompleted: totalReps,
-        totalVolumeKg: Math.round(totalVolume),
-        notes: notes.trim(),
-        linkedEventId,
-        createdAt: new Date().toISOString(),
-      };
-
-      nextFit = {
-        ...prev.fitness,
-        activeDraft: null,
-        sessions: [savedLog, ...prev.fitness.sessions],
-      };
-
-      return { ...prev, fitness: nextFit, calendarEvents: nextEvents };
-    });
-
-    if (nextFit) void syncFitnessWorkspaceToSupabase(nextFit);
-    if (syncedEvent) void syncCalendarEventToSupabase(syncedEvent);
-    return savedLog;
-  }, []);
-
-  const deleteWorkoutSession = useCallback((sessionId: string) => {
-    let nextFit: FitnessState | null = null;
-    let updatedEvent: CalendarEvent | null = null;
-
-    setSnapshot((prev) => {
-      const target = prev.fitness.sessions.find((s) => s.id === sessionId);
-      const remaining = prev.fitness.sessions.filter((s) => s.id !== sessionId);
-      const stillHasWorkoutOnDay = target
-        ? remaining.some((s) => s.date === target.date)
-        : false;
-
-      nextFit = {
-        ...prev.fitness,
-        sessions: remaining,
-      };
-
-      const nextEvents = prev.calendarEvents.map((ev) => {
-        if (
-          target &&
-          !stillHasWorkoutOnDay &&
-          ((target.linkedEventId && ev.id === target.linkedEventId) ||
-            ev.linkedWorkoutDate === target.date)
-        ) {
-          updatedEvent = {
-            ...ev,
-            completed: false,
-            completedAt: undefined,
-          };
-          return updatedEvent;
-        }
-        return ev;
-      });
-
-      return { ...prev, fitness: nextFit, calendarEvents: nextEvents };
-    });
-
-    if (nextFit) void syncFitnessWorkspaceToSupabase(nextFit);
-    if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
-  }, []);
-
-  const syncWeeklyWorkoutsToCalendar = useCallback((anchorDateKey: string) => {
-    const syncedEvents: CalendarEvent[] = [];
-
-    setSnapshot((prev) => {
-      const weekDates = getWeekDates(anchorDateKey);
-      let nextEvents = [...prev.calendarEvents];
-
-      for (const dateKey of weekDates) {
-        const wkType = getWorkoutTypeForDate(
-          dateKey,
-          prev.profile,
-          prev.fitness.customDayTypes
-        );
-        const meta = WORKOUT_TYPE_META[wkType];
-        const existing = nextEvents.find(
-          (ev) => ev.date === dateKey && (ev.linkedWorkoutDate === dateKey || ev.category === 'fitness')
-        );
-        if (existing) continue;
-
-        const prefStart = prev.fitness.preferredWorkoutTime || '18:00';
-        const prefEnd = computeEndTime(prefStart, meta.estimatedMinutes);
-        const blocksOnDay = getUnifiedBlocksForDate(
-          prev.routineItems,
-          prev.routineCompletions,
-          prev.routineReschedules,
-          nextEvents,
-          dateKey
-        );
-
-        let start = prefStart;
-        let end = prefEnd;
-        if (findScheduleConflicts(blocksOnDay, start, end).length > 0) {
-          const slot = suggestNextFreeSlot(
-            blocksOnDay,
-            meta.estimatedMinutes,
-            prev.profile.wakeTime || '06:30',
-            prev.profile.sleepTime || '22:30'
-          );
-          if (slot) {
-            start = slot.startTime;
-            end = slot.endTime;
+        let totalSets = 0;
+        let totalReps = 0;
+        let totalVolume = 0;
+        for (const ex of draft.exercises) {
+          for (const s of ex.sets) {
+            if (!s.completed) continue;
+            totalSets += 1;
+            totalReps += s.actualReps;
+            totalVolume += s.weightKg * s.actualReps;
           }
         }
 
-        const alreadyCompleted = prev.fitness.sessions.some((s) => s.date === dateKey);
-        const created: CalendarEvent = {
-          id: generateId('ev'),
-          title: meta.label,
-          date: dateKey,
-          startTime: start,
-          endTime: end,
-          category: 'fitness',
-          notes: meta.description,
-          completed: alreadyCompleted,
-          completedAt: alreadyCompleted ? new Date().toISOString() : undefined,
-          reminderMinutesBefore: 15,
-          linkedWorkoutDate: dateKey,
+        const estimatedMins = WORKOUT_TYPE_META[draft.workoutType].estimatedMinutes;
+        const durationMinutes =
+          draft.elapsedSeconds >= 60
+            ? Math.round(draft.elapsedSeconds / 60)
+            : estimatedMins;
+
+        const existingCalEv = prev.calendarEvents.find(
+          (ev) => ev.date === draft.date && ev.category === 'fitness'
+        );
+
+        let nextEvents = [...prev.calendarEvents];
+        let linkedEventId = existingCalEv?.id;
+
+        if (existingCalEv) {
+          nextEvents = nextEvents.map((ev) => {
+            if (ev.id !== existingCalEv.id) return ev;
+            syncedEvent = {
+              ...ev,
+              title: draft.title,
+              completed: true,
+              completedAt: new Date().toISOString(),
+              linkedWorkoutDate: draft.date,
+            };
+            return syncedEvent;
+          });
+        } else {
+          const start = prev.fitness.preferredWorkoutTime || '18:00';
+          const end = computeEndTime(start, durationMinutes);
+          linkedEventId = generateId('ev');
+          syncedEvent = {
+            id: linkedEventId,
+            title: draft.title,
+            date: draft.date,
+            startTime: start,
+            endTime: end,
+            category: 'fitness',
+            notes: `${totalSets} sets • ${totalReps} reps${
+              totalVolume > 0 ? ` • ${Math.round(totalVolume)} kg volume` : ''
+            }`,
+            completed: true,
+            completedAt: new Date().toISOString(),
+            reminderMinutesBefore: 15,
+            linkedWorkoutDate: draft.date,
+            createdAt: new Date().toISOString(),
+          };
+          nextEvents.push(syncedEvent);
+        }
+
+        savedLog = {
+          id: generateId('wk'),
+          date: draft.date,
+          workoutType: draft.workoutType,
+          title: draft.title,
+          durationMinutes,
+          exercises: draft.exercises,
+          warmupCompleted: draft.warmupDoneIds.length > 0,
+          cooldownCompleted: draft.cooldownDoneIds.length > 0,
+          totalSetsCompleted: totalSets,
+          totalRepsCompleted: totalReps,
+          totalVolumeKg: Math.round(totalVolume),
+          notes: notes.trim(),
+          linkedEventId,
           createdAt: new Date().toISOString(),
         };
-        nextEvents.push(created);
-        syncedEvents.push(created);
+
+        return {
+          ...prev,
+          fitness: {
+            ...prev.fitness,
+            activeDraft: null,
+            sessions: [savedLog, ...prev.fitness.sessions],
+          },
+          calendarEvents: nextEvents,
+        };
+      });
+
+      if (savedLog) void syncFitnessWorkspaceToSupabase(nextSnap.fitness);
+      if (syncedEvent) void syncCalendarEventToSupabase(syncedEvent);
+      return savedLog;
+    },
+    [commitSnapshot]
+  );
+
+  const deleteWorkoutSession = useCallback(
+    (sessionId: string) => {
+      let updatedEvent: CalendarEvent | null = null;
+
+      const nextSnap = commitSnapshot((prev) => {
+        const target = prev.fitness.sessions.find((s) => s.id === sessionId);
+        const remaining = prev.fitness.sessions.filter((s) => s.id !== sessionId);
+        const stillHasWorkoutOnDay = target
+          ? remaining.some((s) => s.date === target.date)
+          : false;
+
+        const nextEvents = prev.calendarEvents.map((ev) => {
+          if (
+            target &&
+            !stillHasWorkoutOnDay &&
+            ((target.linkedEventId && ev.id === target.linkedEventId) ||
+              ev.linkedWorkoutDate === target.date)
+          ) {
+            updatedEvent = {
+              ...ev,
+              completed: false,
+              completedAt: undefined,
+            };
+            return updatedEvent;
+          }
+          return ev;
+        });
+
+        return {
+          ...prev,
+          fitness: {
+            ...prev.fitness,
+            sessions: remaining,
+          },
+          calendarEvents: nextEvents,
+        };
+      });
+
+      void syncFitnessWorkspaceToSupabase(nextSnap.fitness);
+      if (updatedEvent) void syncCalendarEventToSupabase(updatedEvent);
+    },
+    [commitSnapshot]
+  );
+
+  const syncWeeklyWorkoutsToCalendar = useCallback(
+    (anchorDateKey: string) => {
+      const syncedEvents: CalendarEvent[] = [];
+
+      commitSnapshot((prev) => {
+        const weekDates = getWeekDates(anchorDateKey);
+        const nextEvents = [...prev.calendarEvents];
+
+        for (const dateKey of weekDates) {
+          const wkType = getWorkoutTypeForDate(
+            dateKey,
+            prev.profile,
+            prev.fitness.customDayTypes
+          );
+          const meta = WORKOUT_TYPE_META[wkType];
+          const existing = nextEvents.find(
+            (ev) => ev.date === dateKey && (ev.linkedWorkoutDate === dateKey || ev.category === 'fitness')
+          );
+          if (existing) continue;
+
+          const prefStart = prev.fitness.preferredWorkoutTime || '18:00';
+          const prefEnd = computeEndTime(prefStart, meta.estimatedMinutes);
+          const blocksOnDay = getUnifiedBlocksForDate(
+            prev.routineItems,
+            prev.routineCompletions,
+            prev.routineReschedules,
+            nextEvents,
+            dateKey
+          );
+
+          let start = prefStart;
+          let end = prefEnd;
+          if (findScheduleConflicts(blocksOnDay, start, end).length > 0) {
+            const slot = suggestNextFreeSlot(
+              blocksOnDay,
+              meta.estimatedMinutes,
+              prev.profile.wakeTime || '06:30',
+              prev.profile.sleepTime || '22:30'
+            );
+            if (slot) {
+              start = slot.startTime;
+              end = slot.endTime;
+            }
+          }
+
+          const alreadyCompleted = prev.fitness.sessions.some((s) => s.date === dateKey);
+          const created: CalendarEvent = {
+            id: generateId('ev'),
+            title: meta.label,
+            date: dateKey,
+            startTime: start,
+            endTime: end,
+            category: 'fitness',
+            notes: meta.description,
+            completed: alreadyCompleted,
+            completedAt: alreadyCompleted ? new Date().toISOString() : undefined,
+            reminderMinutesBefore: 15,
+            linkedWorkoutDate: dateKey,
+            createdAt: new Date().toISOString(),
+          };
+          nextEvents.push(created);
+          syncedEvents.push(created);
+        }
+
+        return { ...prev, calendarEvents: nextEvents };
+      });
+
+      for (const ev of syncedEvents) {
+        void syncCalendarEventToSupabase(ev);
       }
-
-      return { ...prev, calendarEvents: nextEvents };
-    });
-
-    for (const ev of syncedEvents) {
-      void syncCalendarEventToSupabase(ev);
-    }
-  }, []);
+    },
+    [commitSnapshot]
+  );
 
   // --- Phase 7: Sleep Actions ---
 
@@ -2497,40 +2649,37 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updatedAt: new Date().toISOString(),
       };
 
-      let nextWellness: WellnessState | null = null;
-
-      setSnapshot((prev) => {
-        nextWellness = {
+      const nextSnap = commitSnapshot((prev) => ({
+        ...prev,
+        wellness: {
           ...prev.wellness,
           sleepLogs: {
             ...prev.wellness.sleepLogs,
             [input.date]: entry,
           },
-        };
-        return { ...prev, wellness: nextWellness };
-      });
+        },
+      }));
 
-      if (nextWellness) {
-        void syncWellnessWorkspaceToSupabase(nextWellness);
-      }
+      void syncWellnessWorkspaceToSupabase(nextSnap.wellness);
     },
-    []
+    [commitSnapshot]
   );
 
-  const deleteSleepEntry = useCallback((dateKey: string) => {
-    let nextWellness: WellnessState | null = null;
+  const deleteSleepEntry = useCallback(
+    (dateKey: string) => {
+      const nextSnap = commitSnapshot((prev) => {
+        const copy = { ...prev.wellness.sleepLogs };
+        delete copy[dateKey];
+        return {
+          ...prev,
+          wellness: { ...prev.wellness, sleepLogs: copy },
+        };
+      });
 
-    setSnapshot((prev) => {
-      const copy = { ...prev.wellness.sleepLogs };
-      delete copy[dateKey];
-      nextWellness = { ...prev.wellness, sleepLogs: copy };
-      return { ...prev, wellness: nextWellness };
-    });
-
-    if (nextWellness) {
-      void syncWellnessWorkspaceToSupabase(nextWellness);
-    }
-  }, []);
+      void syncWellnessWorkspaceToSupabase(nextSnap.wellness);
+    },
+    [commitSnapshot]
+  );
 
   const getStudyMinutesForDate = useCallback(
     (dateKey: string = toDateKey(new Date())) => {
@@ -2650,10 +2799,12 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [snapshot]);
 
   const resetAllData = useCallback(() => {
+    hasLocalMutationRef.current = true;
     const fresh = resetSnapshot(supabaseUserId);
     const scopedFresh: AppDataSnapshot = supabaseUserId
       ? { ...fresh, profile: { ...fresh.profile, id: supabaseUserId } }
       : fresh;
+    snapshotRef.current = scopedFresh;
     setSnapshot(scopedFresh);
     setSelectedDate(toDateKey(new Date()));
     setIsOnboardingOpen(true);

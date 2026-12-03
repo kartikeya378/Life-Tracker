@@ -257,9 +257,34 @@ export interface SupabaseSyncResult {
   reason?: string;
 }
 
+let cloudWriteQueue: Promise<unknown> = Promise.resolve();
+let pendingCloudWrites = 0;
+
+export function getPendingCloudWriteCount(): number {
+  return pendingCloudWrites;
+}
+
+function enqueueCloudWrite<T>(task: () => Promise<T>): Promise<T> {
+  pendingCloudWrites += 1;
+  const next = cloudWriteQueue.then(task, task);
+  cloudWriteQueue = next.then(
+    () => {
+      pendingCloudWrites = Math.max(0, pendingCloudWrites - 1);
+    },
+    () => {
+      pendingCloudWrites = Math.max(0, pendingCloudWrites - 1);
+    }
+  );
+  return next;
+}
+
 async function getAuthenticatedUserId(): Promise<string | null> {
   if (!supabase) return null;
   try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.user?.id) return session.user.id;
     const {
       data: { user },
     } = await supabase.auth.getUser();
@@ -269,119 +294,130 @@ async function getAuthenticatedUserId(): Promise<string | null> {
   }
 }
 
-export async function syncProfileToSupabaseIfAuthenticated(
+export function syncProfileToSupabaseIfAuthenticated(
   profile: UserProfile
 ): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
 
-  const { error } = await supabase.from('profiles').upsert({
-    id: userId,
-    full_name: profile.fullName,
-    role: profile.role,
-    age: profile.age,
-    height_cm: profile.heightCm,
-    weight_kg: profile.weightKg,
-    fitness_goal: profile.fitnessGoal,
-    workout_experience: profile.workoutExperience,
-    available_equipment: profile.availableEquipment,
-    dietary_preference: profile.dietaryPreference,
-    food_allergies: profile.foodAllergies,
-    wake_time: profile.wakeTime,
-    sleep_time: profile.sleepTime,
-    college_work_schedule: profile.collegeWorkSchedule,
-    daily_study_hours: profile.dailyStudyHours,
-    daily_focus_hours: profile.dailyFocusHours,
-    subjects: profile.subjects,
-    primary_goals: profile.primaryGoals,
-    onboarding_completed: profile.onboardingCompleted,
-    theme_preference: profile.themePreference,
-    updated_at: new Date().toISOString(),
+    const { error } = await supabase.from('profiles').upsert({
+      id: userId,
+      full_name: profile.fullName,
+      role: profile.role,
+      age: profile.age,
+      height_cm: profile.heightCm,
+      weight_kg: profile.weightKg,
+      fitness_goal: profile.fitnessGoal,
+      workout_experience: profile.workoutExperience,
+      available_equipment: profile.availableEquipment,
+      dietary_preference: profile.dietaryPreference,
+      food_allergies: profile.foodAllergies,
+      wake_time: profile.wakeTime,
+      sleep_time: profile.sleepTime,
+      college_work_schedule: profile.collegeWorkSchedule,
+      daily_study_hours: profile.dailyStudyHours,
+      daily_focus_hours: profile.dailyFocusHours,
+      subjects: profile.subjects,
+      primary_goals: profile.primaryGoals,
+      onboarding_completed: profile.onboardingCompleted,
+      theme_preference: profile.themePreference,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) console.error('Supabase profile sync failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
   });
-  return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function syncStudyWorkspaceToSupabase(
+export function syncStudyWorkspaceToSupabase(
   studyPortal: StudyPortalState
 ): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
 
-  const { error } = await supabase.from('study_workspaces').upsert({
-    user_id: userId,
-    courses: studyPortal.courses,
-    sessions: studyPortal.sessions,
-    assignments: studyPortal.assignments,
-    exams: studyPortal.exams,
-    revisions: studyPortal.revisions,
-    skills: studyPortal.skills,
-    updated_at: new Date().toISOString(),
+    const { error } = await supabase.from('study_workspaces').upsert({
+      user_id: userId,
+      courses: studyPortal.courses,
+      sessions: studyPortal.sessions,
+      assignments: studyPortal.assignments,
+      exams: studyPortal.exams,
+      revisions: studyPortal.revisions,
+      skills: studyPortal.skills,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) console.error('Supabase study sync failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
   });
-  return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function syncNutritionWorkspaceToSupabase(
+export function syncNutritionWorkspaceToSupabase(
   nutrition: NutritionState
 ): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
 
-  const { error } = await supabase.from('nutrition_workspaces').upsert({
-    user_id: userId,
-    diet_override: nutrition.dietOverride,
-    day_plans: nutrition.dayPlans,
-    water_intake_ml: nutrition.waterIntakeMl,
-    custom_foods: nutrition.customFoods,
-    favorite_food_ids: nutrition.favoriteFoodIds,
-    checked_grocery_items: nutrition.checkedGroceryItems,
-    custom_grocery_items: nutrition.customGroceryItems,
-    updated_at: new Date().toISOString(),
+    const { error } = await supabase.from('nutrition_workspaces').upsert({
+      user_id: userId,
+      diet_override: nutrition.dietOverride,
+      day_plans: nutrition.dayPlans,
+      water_intake_ml: nutrition.waterIntakeMl,
+      custom_foods: nutrition.customFoods,
+      favorite_food_ids: nutrition.favoriteFoodIds,
+      checked_grocery_items: nutrition.checkedGroceryItems,
+      custom_grocery_items: nutrition.customGroceryItems,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) console.error('Supabase nutrition sync failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
   });
-  return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function syncFitnessWorkspaceToSupabase(
+export function syncFitnessWorkspaceToSupabase(
   fitness: FitnessState
 ): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
 
-  const { error } = await supabase.from('fitness_workspaces').upsert({
-    user_id: userId,
-    preferred_workout_time: fitness.preferredWorkoutTime,
-    custom_day_types: fitness.customDayTypes,
-    active_draft: fitness.activeDraft,
-    sessions: fitness.sessions,
-    updated_at: new Date().toISOString(),
+    const { error } = await supabase.from('fitness_workspaces').upsert({
+      user_id: userId,
+      preferred_workout_time: fitness.preferredWorkoutTime,
+      custom_day_types: fitness.customDayTypes,
+      active_draft: fitness.activeDraft,
+      sessions: fitness.sessions,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) console.error('Supabase fitness sync failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
   });
-  return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function syncWellnessWorkspaceToSupabase(
+export function syncWellnessWorkspaceToSupabase(
   wellness: WellnessState
 ): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
 
-  const { error } = await supabase.from('wellness_workspaces').upsert({
-    user_id: userId,
-    sleep_logs: wellness.sleepLogs,
-    updated_at: new Date().toISOString(),
+    const { error } = await supabase.from('wellness_workspaces').upsert({
+      user_id: userId,
+      sleep_logs: wellness.sleepLogs,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) console.error('Supabase wellness sync failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
   });
-  return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function syncRoutineItemToSupabase(item: RoutineItem): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
-
-  const { error } = await supabase.from('routine_items').upsert({
+async function upsertRoutineItemRow(userId: string, item: RoutineItem): Promise<SupabaseSyncResult> {
+  const { error } = await supabase!.from('routine_items').upsert({
     id: item.id,
     user_id: userId,
     title: item.title,
@@ -397,92 +433,138 @@ export async function syncRoutineItemToSupabase(item: RoutineItem): Promise<Supa
     is_active: item.isActive,
     created_at: item.createdAt,
   });
+  if (error) console.error('Supabase routine item sync failed:', error.message);
   return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function deleteRoutineItemFromSupabase(id: string): Promise<void> {
-  if (!supabase) return;
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return;
-  await supabase.from('routine_items').delete().eq('id', id).eq('user_id', userId);
+export function syncRoutineItemToSupabase(item: RoutineItem): Promise<SupabaseSyncResult> {
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
+    return upsertRoutineItemRow(userId, item);
+  });
 }
 
-export async function syncRoutineCompletionToSupabase(
+export function deleteRoutineItemFromSupabase(id: string): Promise<void> {
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return;
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return;
+    const { error } = await supabase
+      .from('routine_items')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', userId);
+    if (error) console.error('Supabase routine item delete failed:', error.message);
+  });
+}
+
+export function syncRoutineCompletionToSupabase(
   routineItemId: string,
   dateKey: string,
-  completed: boolean
-): Promise<void> {
-  if (!supabase) return;
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return;
+  completed: boolean,
+  fallbackRoutineItem?: RoutineItem
+): Promise<SupabaseSyncResult> {
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
 
-  if (completed) {
-    await supabase.from('routine_completions').upsert(
-      {
+    if (completed) {
+      const payload = {
         user_id: userId,
         routine_item_id: routineItemId,
         completed_date: dateKey,
         completed_at: new Date().toISOString(),
-      },
-      { onConflict: 'user_id,routine_item_id,completed_date' }
-    );
-  } else {
-    await supabase
+      };
+      let { error } = await supabase
+        .from('routine_completions')
+        .upsert(payload, { onConflict: 'user_id,routine_item_id,completed_date' });
+
+      if (error?.code === '23503' && fallbackRoutineItem) {
+        await upsertRoutineItemRow(userId, fallbackRoutineItem);
+        const retry = await supabase
+          .from('routine_completions')
+          .upsert(payload, { onConflict: 'user_id,routine_item_id,completed_date' });
+        error = retry.error;
+      }
+
+      if (error) console.error('Supabase routine completion sync failed:', error.message);
+      return error ? { synced: false, reason: error.message } : { synced: true };
+    }
+
+    const { error } = await supabase
       .from('routine_completions')
       .delete()
       .eq('user_id', userId)
       .eq('routine_item_id', routineItemId)
       .eq('completed_date', dateKey);
-  }
-}
-
-export async function syncRoutineRescheduleToSupabase(reschedule: RoutineReschedule): Promise<void> {
-  if (!supabase) return;
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return;
-
-  await supabase.from('routine_reschedules').upsert({
-    id: reschedule.id,
-    user_id: userId,
-    routine_item_id: reschedule.routineItemId,
-    from_date: reschedule.fromDate,
-    to_date: reschedule.toDate,
-    start_time: reschedule.startTime,
-    end_time: reschedule.endTime,
-    created_at: reschedule.createdAt,
+    if (error) console.error('Supabase routine completion delete failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
   });
 }
 
-export async function syncCalendarEventToSupabase(event: CalendarEvent): Promise<SupabaseSyncResult> {
-  if (!supabase) return { synced: false, reason: 'local-only' };
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return { synced: false, reason: 'not-signed-in' };
+export function syncRoutineRescheduleToSupabase(reschedule: RoutineReschedule): Promise<void> {
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return;
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return;
 
-  const { error } = await supabase.from('calendar_events').upsert({
-    id: event.id,
-    user_id: userId,
-    title: event.title,
-    event_date: event.date,
-    start_time: event.startTime,
-    end_time: event.endTime,
-    category: event.category,
-    notes: event.notes,
-    completed: event.completed,
-    completed_at: event.completedAt ?? null,
-    reminder_minutes_before: event.reminderMinutesBefore,
-    linked_routine_id: event.linkedRoutineId ?? null,
-    linked_meal_id: event.linkedMealId ?? null,
-    linked_workout_date: event.linkedWorkoutDate ?? null,
-    created_at: event.createdAt,
+    const { error } = await supabase.from('routine_reschedules').upsert({
+      id: reschedule.id,
+      user_id: userId,
+      routine_item_id: reschedule.routineItemId,
+      from_date: reschedule.fromDate,
+      to_date: reschedule.toDate,
+      start_time: reschedule.startTime,
+      end_time: reschedule.endTime,
+      created_at: reschedule.createdAt,
+    });
+    if (error) console.error('Supabase routine reschedule sync failed:', error.message);
   });
-  return error ? { synced: false, reason: error.message } : { synced: true };
 }
 
-export async function deleteCalendarEventFromSupabase(id: string): Promise<void> {
-  if (!supabase) return;
-  const userId = await getAuthenticatedUserId();
-  if (!userId) return;
-  await supabase.from('calendar_events').delete().eq('id', id).eq('user_id', userId);
+export function syncCalendarEventToSupabase(event: CalendarEvent): Promise<SupabaseSyncResult> {
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return { synced: false, reason: 'local-only' };
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return { synced: false, reason: 'not-signed-in' };
+
+    const { error } = await supabase.from('calendar_events').upsert({
+      id: event.id,
+      user_id: userId,
+      title: event.title,
+      event_date: event.date,
+      start_time: event.startTime,
+      end_time: event.endTime,
+      category: event.category,
+      notes: event.notes,
+      completed: event.completed,
+      completed_at: event.completedAt ?? null,
+      reminder_minutes_before: event.reminderMinutesBefore,
+      linked_routine_id: event.linkedRoutineId ?? null,
+      linked_meal_id: event.linkedMealId ?? null,
+      linked_workout_date: event.linkedWorkoutDate ?? null,
+      created_at: event.createdAt,
+    });
+    if (error) console.error('Supabase calendar event sync failed:', error.message);
+    return error ? { synced: false, reason: error.message } : { synced: true };
+  });
+}
+
+export function deleteCalendarEventFromSupabase(id: string): Promise<void> {
+  return enqueueCloudWrite(async () => {
+    if (!supabase) return;
+    const userId = await getAuthenticatedUserId();
+    if (!userId) return;
+    const { error } = await supabase
+      .from('calendar_events')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', userId);
+    if (error) console.error('Supabase calendar event delete failed:', error.message);
+  });
 }
 
 export async function fetchFullWorkspaceFromSupabaseIfAuthenticated(): Promise<Partial<AppDataSnapshot> | null> {
@@ -512,6 +594,21 @@ export async function fetchFullWorkspaceFromSupabaseIfAuthenticated(): Promise<P
       supabase.from('fitness_workspaces').select('*').eq('user_id', userId).maybeSingle(),
       supabase.from('wellness_workspaces').select('*').eq('user_id', userId).maybeSingle(),
     ]);
+
+    if (
+      profileRes.error ||
+      routinesRes.error ||
+      completionsRes.error ||
+      reschedulesRes.error ||
+      eventsRes.error ||
+      studyRes.error ||
+      nutritionRes.error ||
+      fitnessRes.error ||
+      wellnessRes.error
+    ) {
+      console.error('Supabase workspace fetch failed — preserving local state.');
+      return null;
+    }
 
     const cleanBase = createInitialSnapshot();
     cleanBase.profile.id = userId;
