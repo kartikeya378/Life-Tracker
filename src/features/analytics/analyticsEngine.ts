@@ -1,0 +1,291 @@
+import { AppDataSnapshot } from '@/types/domain';
+import {
+  addDays,
+  calculateRoutineStreak,
+  calculateSleepDurationHours,
+  formatDisplayDate,
+  toDateKey,
+} from '@/utils/date';
+import { computeDurationMinutes, getEffectiveRoutinesForDate, getUnifiedBlocksForDate } from '@/utils/schedule';
+import {
+  calculateNutritionTargets,
+  computeDayNutritionTotals,
+  getAllFoods,
+} from '@/features/nutrition/nutritionEngine';
+import { computeExercisePersonalRecords, ExercisePersonalRecord } from '@/features/fitness/workoutEngine';
+
+export interface DailyAnalyticsPoint {
+  dateKey: string;
+  label: string;
+  routineDone: number;
+  routineTotal: number;
+  routinePct: number;
+  studyHours: number;
+  workoutsDone: number;
+  caloriesLogged: number;
+  proteinLoggedG: number;
+  waterLiters: number;
+  sleepHours: number; // 0 if no log for that day
+  hasSleepLog: boolean;
+}
+
+export interface SubjectStudyAnalytics {
+  courseId: string;
+  name: string;
+  hoursLogged: number;
+  topicsDone: number;
+  topicsTotal: number;
+  syllabusPct: number;
+}
+
+export interface AnalyticsReport {
+  daysCount: 7 | 30;
+  startDate: string;
+  endDate: string;
+  dailySeries: DailyAnalyticsPoint[];
+  routineCompletionPct: number;
+  routineDoneTotal: number;
+  routineScheduledTotal: number;
+  routineStreak: number;
+  totalStudyHours: number;
+  avgDailyStudyHours: number;
+  studyStreakDays: number;
+  subjectBreakdown: SubjectStudyAnalytics[];
+  workoutsCompleted: number;
+  workoutMinutes: number;
+  totalWorkoutVolumeKg: number;
+  personalRecords: ExercisePersonalRecord[];
+  nutritionLoggedDays: number;
+  avgCaloriesLogged: number;
+  avgProteinLoggedG: number;
+  calorieTarget: number;
+  proteinTargetG: number;
+  avgWaterLiters: number;
+  waterTargetLiters: number;
+  hydrationGoalDays: number;
+  sleepLoggedDays: number;
+  avgSleepHours: number;
+  targetSleepHours: number | null;
+}
+
+function getStudyMinutesOnDate(snapshot: AppDataSnapshot, dateKey: string): number {
+  const sessionMins = snapshot.studyPortal.sessions
+    .filter((s) => s.date === dateKey)
+    .reduce((sum, s) => sum + s.durationMinutes, 0);
+
+  const blockMins = getUnifiedBlocksForDate(
+    snapshot.routineItems,
+    snapshot.routineCompletions,
+    snapshot.routineReschedules,
+    snapshot.calendarEvents,
+    dateKey
+  )
+    .filter((b) => b.category === 'study' && b.completed)
+    .reduce((sum, b) => sum + computeDurationMinutes(b.startTime, b.endTime), 0);
+
+  return sessionMins + blockMins;
+}
+
+export function buildAnalyticsReport(
+  snapshot: AppDataSnapshot,
+  daysCount: 7 | 30,
+  anchorDate: string = toDateKey(new Date())
+): AnalyticsReport {
+  const startDate = addDays(anchorDate, -(daysCount - 1));
+  const nutritionTargets = calculateNutritionTargets(snapshot.profile);
+  const allFoods = getAllFoods(snapshot.nutrition.customFoods);
+  const waterTargetLiters = Math.round((nutritionTargets.waterTargetMl / 1000) * 10) / 10;
+  const targetSleepHours = calculateSleepDurationHours(
+    snapshot.profile.sleepTime,
+    snapshot.profile.wakeTime
+  );
+
+  const dailySeries: DailyAnalyticsPoint[] = [];
+  let routineDoneTotal = 0;
+  let routineScheduledTotal = 0;
+  let totalStudyMinutes = 0;
+  let hydrationGoalDays = 0;
+  let totalWaterMl = 0;
+  let sleepSum = 0;
+  let sleepLoggedDays = 0;
+
+  for (let i = 0; i < daysCount; i++) {
+    const dateKey = addDays(startDate, i);
+    const effectiveRoutines = getEffectiveRoutinesForDate(
+      snapshot.routineItems,
+      snapshot.routineReschedules,
+      dateKey
+    );
+    const doneSet = new Set(snapshot.routineCompletions[dateKey] ?? []);
+    const routineDone = effectiveRoutines.filter((r) => doneSet.has(r.routine.id)).length;
+    const routineTotal = effectiveRoutines.length;
+    const routinePct = routineTotal > 0 ? Math.round((routineDone / routineTotal) * 100) : 0;
+
+    routineDoneTotal += routineDone;
+    routineScheduledTotal += routineTotal;
+
+    const studyMins = getStudyMinutesOnDate(snapshot, dateKey);
+    totalStudyMinutes += studyMins;
+    const studyHours = Math.round((studyMins / 60) * 10) / 10;
+
+    const workoutsDone = snapshot.fitness.sessions.filter((s) => s.date === dateKey).length;
+
+    const nutTotals = computeDayNutritionTotals(snapshot.nutrition.dayPlans[dateKey], allFoods);
+    const waterMl = snapshot.nutrition.waterIntakeMl[dateKey] ?? 0;
+    totalWaterMl += waterMl;
+    if (waterMl >= nutritionTargets.waterTargetMl) hydrationGoalDays += 1;
+
+    const sleepLog = snapshot.wellness.sleepLogs[dateKey];
+    const sleepHours = sleepLog ? sleepLog.durationHours : 0;
+    if (sleepLog) {
+      sleepSum += sleepLog.durationHours;
+      sleepLoggedDays += 1;
+    }
+
+    dailySeries.push({
+      dateKey,
+      label:
+        daysCount === 7
+          ? formatDisplayDate(dateKey, { weekday: 'short' })
+          : formatDisplayDate(dateKey, { month: 'short', day: 'numeric' }),
+      routineDone,
+      routineTotal,
+      routinePct,
+      studyHours,
+      workoutsDone,
+      caloriesLogged: nutTotals.loggedCalories,
+      proteinLoggedG: nutTotals.loggedProteinG,
+      waterLiters: Math.round((waterMl / 1000) * 100) / 100,
+      sleepHours,
+      hasSleepLog: Boolean(sleepLog),
+    });
+  }
+
+  // Subject-wise study progress
+  const subjectBreakdown: SubjectStudyAnalytics[] = snapshot.studyPortal.courses.map((course) => {
+    const mins = snapshot.studyPortal.sessions
+      .filter(
+        (s) =>
+          s.courseId === course.id && s.date >= startDate && s.date <= anchorDate
+      )
+      .reduce((sum, s) => sum + s.durationMinutes, 0);
+
+    let topicsTotal = 0;
+    let topicsDone = 0;
+    for (const ch of course.chapters) {
+      topicsTotal += ch.topics.length;
+      topicsDone += ch.topics.filter((t) => t.completed).length;
+    }
+    return {
+      courseId: course.id,
+      name: course.name,
+      hoursLogged: Math.round((mins / 60) * 10) / 10,
+      topicsDone,
+      topicsTotal,
+      syllabusPct: topicsTotal > 0 ? Math.round((topicsDone / topicsTotal) * 100) : 0,
+    };
+  });
+
+  // Workouts in range
+  const rangeWorkouts = snapshot.fitness.sessions.filter(
+    (s) => s.date >= startDate && s.date <= anchorDate
+  );
+  const workoutsCompleted = rangeWorkouts.length;
+  const workoutMinutes = rangeWorkouts.reduce((sum, w) => sum + w.durationMinutes, 0);
+  const totalWorkoutVolumeKg = rangeWorkouts.reduce((sum, w) => sum + w.totalVolumeKg, 0);
+  const personalRecords = computeExercisePersonalRecords(snapshot.fitness.sessions);
+
+  // Study consecutive streak ending today or yesterday
+  let studyStreakDays = 0;
+  let cursor = getStudyMinutesOnDate(snapshot, anchorDate) > 0 ? anchorDate : addDays(anchorDate, -1);
+  while (getStudyMinutesOnDate(snapshot, cursor) > 0) {
+    studyStreakDays += 1;
+    cursor = addDays(cursor, -1);
+    if (studyStreakDays > 365) break;
+  }
+
+  const nutritionDays = dailySeries.filter((d) => d.caloriesLogged > 0);
+  const avgCaloriesLogged =
+    nutritionDays.length > 0
+      ? Math.round(
+          nutritionDays.reduce((sum, d) => sum + d.caloriesLogged, 0) / nutritionDays.length
+        )
+      : 0;
+  const avgProteinLoggedG =
+    nutritionDays.length > 0
+      ? Math.round(
+          nutritionDays.reduce((sum, d) => sum + d.proteinLoggedG, 0) / nutritionDays.length
+        )
+      : 0;
+
+  const totalStudyHours = Math.round((totalStudyMinutes / 60) * 10) / 10;
+
+  return {
+    daysCount,
+    startDate,
+    endDate: anchorDate,
+    dailySeries,
+    routineCompletionPct:
+      routineScheduledTotal > 0
+        ? Math.round((routineDoneTotal / routineScheduledTotal) * 100)
+        : 0,
+    routineDoneTotal,
+    routineScheduledTotal,
+    routineStreak: calculateRoutineStreak(
+      snapshot.routineItems,
+      snapshot.routineCompletions,
+      anchorDate
+    ),
+    totalStudyHours,
+    avgDailyStudyHours: Math.round((totalStudyHours / daysCount) * 10) / 10,
+    studyStreakDays,
+    subjectBreakdown,
+    workoutsCompleted,
+    workoutMinutes,
+    totalWorkoutVolumeKg,
+    personalRecords,
+    nutritionLoggedDays: nutritionDays.length,
+    avgCaloriesLogged,
+    avgProteinLoggedG,
+    calorieTarget: nutritionTargets.caloriesTarget,
+    proteinTargetG: nutritionTargets.proteinTargetG,
+    avgWaterLiters: Math.round((totalWaterMl / daysCount / 1000) * 100) / 100,
+    waterTargetLiters,
+    hydrationGoalDays,
+    sleepLoggedDays,
+    avgSleepHours: sleepLoggedDays > 0 ? Math.round((sleepSum / sleepLoggedDays) * 10) / 10 : 0,
+    targetSleepHours,
+  };
+}
+
+export function exportAnalyticsMarkdown(
+  report: AnalyticsReport,
+  snapshot: AppDataSnapshot
+): string {
+  const name = snapshot.profile.fullName || 'LifeTrack AI User';
+  return [
+    `# LifeTrack AI — ${report.daysCount}-Day Progress Report`,
+    `**Profile**: ${name} (${report.startDate} to ${report.endDate})`,
+    '',
+    `## Routine & Streaks`,
+    `- Routine completion: ${report.routineCompletionPct}% (${report.routineDoneTotal}/${report.routineScheduledTotal})`,
+    `- Current routine streak: ${report.routineStreak} days`,
+    '',
+    `## Study & Academics`,
+    `- Total study hours: ${report.totalStudyHours}h (avg ${report.avgDailyStudyHours}h/day)`,
+    `- Study streak: ${report.studyStreakDays} days`,
+    ...report.subjectBreakdown.map(
+      (s) => `- ${s.name}: ${s.hoursLogged}h logged, ${s.syllabusPct}% syllabus (${s.topicsDone}/${s.topicsTotal} topics)`
+    ),
+    '',
+    `## Fitness & Strength`,
+    `- Workouts completed: ${report.workoutsCompleted} (${report.workoutMinutes} min, ${report.totalWorkoutVolumeKg} kg volume)`,
+    `- Exercises with Personal Records: ${report.personalRecords.length}`,
+    '',
+    `## Nutrition, Hydration & Sleep`,
+    `- Days with logged meals: ${report.nutritionLoggedDays}/${report.daysCount}`,
+    `- Avg logged intake: ${report.avgCaloriesLogged} kcal/day, ${report.avgProteinLoggedG}g protein/day`,
+    `- Avg water intake: ${report.avgWaterLiters} L/day (target ${report.waterTargetLiters} L)`,
+    `- Sleep logged: ${report.sleepLoggedDays}/${report.daysCount} days (avg ${report.avgSleepHours}h/night)`,
+  ].join('\n');
+}
