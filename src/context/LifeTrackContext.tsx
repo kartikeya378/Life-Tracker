@@ -275,12 +275,98 @@ function getSystemTheme(): 'light' | 'dark' {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+const FIRED_REMINDERS_STORAGE_KEY = 'lifetrack_fired_reminders_v1';
+const DISMISSED_REMINDERS_STORAGE_KEY = 'lifetrack_dismissed_reminders_v1';
+
+const VALID_MODULES = new Set<ModuleId>([
+  'overview',
+  'routine',
+  'calendar',
+  'profile',
+  'study',
+  'fitness',
+  'nutrition',
+  'sleep',
+  'analytics',
+]);
+
+function loadTodayReminderKeys(storageKey: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    const todayPrefix = `${toDateKey(new Date())}::`;
+    return new Set(
+      parsed.filter((item): item is string => typeof item === 'string' && item.startsWith(todayPrefix))
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function saveTodayReminderKeys(storageKey: string, keys: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const todayPrefix = `${toDateKey(new Date())}::`;
+    const pruned = Array.from(keys).filter((k) => k.startsWith(todayPrefix));
+    window.localStorage.setItem(storageKey, JSON.stringify(pruned));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => loadSnapshot());
   const snapshotRef = useRef<AppDataSnapshot>(snapshot);
   snapshotRef.current = snapshot;
 
-  const [activeModule, setActiveModule] = useState<ModuleId>('overview');
+  const [activeModule, setActiveModuleState] = useState<ModuleId>('overview');
+  const activeModuleRef = useRef<ModuleId>('overview');
+  activeModuleRef.current = activeModule;
+
+  const setActiveModule = useCallback((nextModule: ModuleId) => {
+    if (nextModule === activeModuleRef.current) return;
+
+    if (typeof window !== 'undefined') {
+      const url = `${window.location.pathname}${window.location.search}`;
+      if (nextModule === 'overview') {
+        if (window.history.state?.module && window.history.state.module !== 'overview') {
+          window.history.back();
+          return;
+        }
+        window.history.replaceState({ module: 'overview' }, '', url);
+      } else if (activeModuleRef.current === 'overview') {
+        window.history.pushState({ module: nextModule }, '', url);
+      } else {
+        window.history.replaceState({ module: nextModule }, '', url);
+      }
+    }
+
+    activeModuleRef.current = nextModule;
+    setActiveModuleState(nextModule);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = `${window.location.pathname}${window.location.search}`;
+    if (!window.history.state?.module) {
+      window.history.replaceState({ module: activeModuleRef.current }, '', url);
+    }
+
+    const onPopState = (e: PopStateEvent) => {
+      const stateMod = e.state?.module as ModuleId | undefined;
+      const target: ModuleId =
+        stateMod && VALID_MODULES.has(stateMod) ? stateMod : 'overview';
+      activeModuleRef.current = target;
+      setActiveModuleState(target);
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const [selectedDate, setSelectedDate] = useState<string>(() => toDateKey(new Date()));
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(() => getSystemTheme());
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(
@@ -305,9 +391,11 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     []
   );
 
-  const [dismissedReminderKeys, setDismissedReminderKeys] = useState<Set<string>>(() => new Set());
-  const [firedBrowserReminderKeys, setFiredBrowserReminderKeys] = useState<Set<string>>(
-    () => new Set()
+  const [dismissedReminderKeys, setDismissedReminderKeys] = useState<Set<string>>(() =>
+    loadTodayReminderKeys(DISMISSED_REMINDERS_STORAGE_KEY)
+  );
+  const [firedBrowserReminderKeys, setFiredBrowserReminderKeys] = useState<Set<string>>(() =>
+    loadTodayReminderKeys(FIRED_REMINDERS_STORAGE_KEY)
   );
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [notificationPermission, setNotificationPermission] = useState<
@@ -489,7 +577,14 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const newlyDue = activeReminders.filter((r) => !firedBrowserReminderKeys.has(r.key));
     if (newlyDue.length === 0) return;
 
-    const notifyAlert = async (alertTitle: string, startTime: string) => {
+    setFiredBrowserReminderKeys((prev) => {
+      const next = new Set(prev);
+      for (const a of newlyDue) next.add(a.key);
+      saveTodayReminderKeys(FIRED_REMINDERS_STORAGE_KEY, next);
+      return next;
+    });
+
+    const notifyAlert = async (alertKey: string, alertTitle: string, startTime: string) => {
       const body = `Scheduled at ${startTime}`;
       try {
         if ('serviceWorker' in navigator) {
@@ -498,30 +593,31 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             await reg.showNotification(`LifeTrack Reminder: ${alertTitle}`, {
               body,
               icon: '/icon-192.png',
-            });
+              tag: alertKey,
+              renotify: false,
+            } as NotificationOptions);
             return;
           }
         }
-        new window.Notification(`LifeTrack Reminder: ${alertTitle}`, { body });
+        new window.Notification(`LifeTrack Reminder: ${alertTitle}`, {
+          body,
+          tag: alertKey,
+        });
       } catch {
         // Mobile/Android PWAs disallow direct Notification constructor; in-app banner still displays
       }
     };
 
     for (const alert of newlyDue) {
-      void notifyAlert(alert.title, alert.startTime);
+      void notifyAlert(alert.key, alert.title, alert.startTime);
     }
-    setFiredBrowserReminderKeys((prev) => {
-      const next = new Set(prev);
-      for (const a of newlyDue) next.add(a.key);
-      return next;
-    });
   }, [activeReminders, notificationPermission, firedBrowserReminderKeys]);
 
   const dismissReminder = useCallback((key: string) => {
     setDismissedReminderKeys((prev) => {
       const next = new Set(prev);
       next.add(key);
+      saveTodayReminderKeys(DISMISSED_REMINDERS_STORAGE_KEY, next);
       return next;
     });
   }, []);

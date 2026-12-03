@@ -167,17 +167,17 @@ export const StudyPortalView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => {
               setTargetInput(String(targetHours));
               setTargetModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
           >
-            <Target className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
-            Target: {targetHours}h/day
+            <Target className="w-3.5 h-3.5 shrink-0 text-brand-600 dark:text-brand-400" />
+            <span className="truncate">Target: {targetHours}h/d</span>
           </button>
 
           <button
@@ -186,10 +186,10 @@ export const StudyPortalView: React.FC = () => {
               setManualCourseId(studyPortal.courses[0]?.id ?? 'general');
               setManualModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700 shadow-sm"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3 py-2.5 sm:py-2 text-xs font-semibold text-white hover:bg-brand-700 shadow-sm"
           >
-            <Plus className="w-3.5 h-3.5" />
-            Log Study Session
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Log Session</span>
           </button>
         </div>
       </div>
@@ -269,13 +269,13 @@ export const StudyPortalView: React.FC = () => {
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-3">
+      <div className="flex items-center gap-2 overflow-x-auto border-b border-slate-200/80 dark:border-slate-800 pb-3 -mx-1 px-1">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+            className={`shrink-0 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
               tab === t.id
                 ? 'bg-slate-900 text-white dark:bg-brand-600 dark:text-white'
                 : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -330,7 +330,7 @@ export const StudyPortalView: React.FC = () => {
                             toggleCalendarEventCompletion(blk.eventId);
                           }
                         }}
-                        className="w-full flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 px-3.5 py-2.5 text-left hover:border-brand-400"
+                        className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 px-3.5 py-2.5 text-left hover:border-brand-400"
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
                           <span
@@ -343,7 +343,7 @@ export const StudyPortalView: React.FC = () => {
                             {blk.completed && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                           </span>
                           <span
-                            className={`truncate text-xs font-semibold ${
+                            className={`text-xs font-semibold break-words ${
                               blk.completed
                                 ? 'line-through text-slate-400'
                                 : 'text-slate-900 dark:text-white'
@@ -352,7 +352,7 @@ export const StudyPortalView: React.FC = () => {
                             {blk.title}
                           </span>
                         </span>
-                        <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="shrink-0 pl-6 sm:pl-0 text-[11px] text-slate-500 dark:text-slate-400">
                           {formatTime12h(blk.startTime)} – {formatTime12h(blk.endTime)}
                         </span>
                       </button>
@@ -420,9 +420,9 @@ export const StudyPortalView: React.FC = () => {
       {/* TAB 5: Session History */}
       {tab === 'history' && (
         <Card className="space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+              <History className="w-4 h-4 shrink-0 text-brand-600 dark:text-brand-400" />
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Study Session History
               </h3>
@@ -430,7 +430,7 @@ export const StudyPortalView: React.FC = () => {
             <button
               type="button"
               onClick={() => setManualModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
             >
               <Plus className="w-3.5 h-3.5" />
               Log Past Session

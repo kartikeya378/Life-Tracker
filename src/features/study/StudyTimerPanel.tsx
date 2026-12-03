@@ -191,15 +191,15 @@ export const StudyTimerPanel: React.FC = () => {
 
   return (
     <Card className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center gap-2">
-          <Timer className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+          <Timer className="w-4 h-4 shrink-0 text-brand-600 dark:text-brand-400" />
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
             Study & Pomodoro Timer
           </h3>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between sm:justify-end gap-2">
           <button
             type="button"
             onClick={() => setSoundEnabled((s) => !s)}
@@ -387,7 +387,7 @@ export const StudyTimerPanel: React.FC = () => {
 
       {/* Pomodoro Interval Customization */}
       {mode === 'pomodoro' && (
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div>
             <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
               Work (min)

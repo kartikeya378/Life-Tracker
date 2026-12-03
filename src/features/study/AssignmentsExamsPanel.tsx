@@ -105,10 +105,10 @@ export const AssignmentsExamsPanel: React.FC = () => {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
       {/* Assignment Tracker */}
       <Card className="space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <ClipboardList className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-            <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <ClipboardList className="w-4 h-4 shrink-0 text-brand-600 dark:text-brand-400" />
+            <div className="min-w-0">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Assignments & Coursework
               </h3>
@@ -123,7 +123,7 @@ export const AssignmentsExamsPanel: React.FC = () => {
               setAsgCourseId(courses[0]?.id ?? '');
               setAsgModalOpen(true);
             }}
-            className="inline-flex items-center gap-1 rounded-xl bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
+            className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Assignment
@@ -146,7 +146,7 @@ export const AssignmentsExamsPanel: React.FC = () => {
               return (
                 <div
                   key={asg.id}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3.5"
+                  className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3.5"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -181,14 +181,14 @@ export const AssignmentsExamsPanel: React.FC = () => {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-slate-800">
                     <select
                       value={asg.status}
                       onChange={(e) =>
                         updateAssignmentStatus(asg.id, e.target.value as AssignmentStatus)
                       }
                       aria-label={`Status for ${asg.title}`}
-                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
                     >
                       <option value="todo">To Do</option>
                       <option value="in_progress">In Progress</option>
@@ -200,7 +200,7 @@ export const AssignmentsExamsPanel: React.FC = () => {
                       aria-label={`Delete ${asg.title}`}
                       className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -212,10 +212,10 @@ export const AssignmentsExamsPanel: React.FC = () => {
 
       {/* Exam & Deadline Management */}
       <Card className="space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <GraduationCap className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-            <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <GraduationCap className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <div className="min-w-0">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Exams & Major Deadlines
               </h3>
@@ -230,7 +230,7 @@ export const AssignmentsExamsPanel: React.FC = () => {
               setExamCourseId(courses[0]?.id ?? '');
               setExamModalOpen(true);
             }}
-            className="inline-flex items-center gap-1 rounded-xl bg-slate-900 dark:bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+            className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 dark:bg-brand-600 px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-white hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Exam
