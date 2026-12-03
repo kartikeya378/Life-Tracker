@@ -15,7 +15,7 @@ interface SidebarProps {
 const sectionLabels: Record<ModuleConfig['section'], string> = {
   core: 'Core Workspace',
   lifestyle: 'Lifestyle & Productivity',
-  intelligence: 'Analytics & AI',
+  intelligence: 'Analytics & Insights',
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({

@@ -1,4 +1,4 @@
-import { AppDataSnapshot } from '@/types/domain';
+import { AppDataSnapshot, ModuleId } from '@/types/domain';
 import {
   addDays,
   calculateRoutineStreak,
@@ -6,13 +6,23 @@ import {
   formatDisplayDate,
   toDateKey,
 } from '@/utils/date';
-import { computeDurationMinutes, getEffectiveRoutinesForDate, getUnifiedBlocksForDate } from '@/utils/schedule';
+import {
+  computeDurationMinutes,
+  findMissedRoutines,
+  getEffectiveRoutinesForDate,
+  getUnifiedBlocksForDate,
+} from '@/utils/schedule';
 import {
   calculateNutritionTargets,
   computeDayNutritionTotals,
   getAllFoods,
 } from '@/features/nutrition/nutritionEngine';
-import { computeExercisePersonalRecords, ExercisePersonalRecord } from '@/features/fitness/workoutEngine';
+import { WORKOUT_TYPE_META } from '@/features/fitness/exerciseLibrary';
+import {
+  computeExercisePersonalRecords,
+  ExercisePersonalRecord,
+  getWorkoutTypeForDate,
+} from '@/features/fitness/workoutEngine';
 
 export interface DailyAnalyticsPoint {
   dateKey: string;
@@ -288,4 +298,124 @@ export function exportAnalyticsMarkdown(
     `- Avg water intake: ${report.avgWaterLiters} L/day (target ${report.waterTargetLiters} L)`,
     `- Sleep logged: ${report.sleepLoggedDays}/${report.daysCount} days (avg ${report.avgSleepHours}h/night)`,
   ].join('\n');
+}
+
+export interface SmartRecommendation {
+  id: string;
+  title: string;
+  description: string;
+  tone: 'brand' | 'emerald' | 'amber' | 'rose' | 'sky';
+  actionModule: ModuleId;
+  actionLabel: string;
+}
+
+export function generateSmartRecommendations(snapshot: AppDataSnapshot): SmartRecommendation[] {
+  const todayKey = toDateKey(new Date());
+  const recs: SmartRecommendation[] = [];
+
+  if (!snapshot.profile.onboardingCompleted) {
+    recs.push({
+      id: 'rec-onboard',
+      title: 'Complete your personal profile',
+      description:
+        'Add your height, weight, allergies, study subjects, and schedule so recommendations match your real targets.',
+      tone: 'brand',
+      actionModule: 'profile',
+      actionLabel: 'Open Profile',
+    });
+  }
+
+  const missed = findMissedRoutines(
+    snapshot.routineItems,
+    snapshot.routineCompletions,
+    snapshot.routineReschedules
+  );
+  if (missed.length > 0) {
+    recs.push({
+      id: 'rec-missed',
+      title: `${missed.length} missed ${missed.length === 1 ? 'activity' : 'activities'} to reschedule`,
+      description: `Latest missed: "${missed[0].routine.title}" from ${missed[0].missedDate}. Move it to an open slot today.`,
+      tone: 'amber',
+      actionModule: 'routine',
+      actionLabel: 'Reschedule',
+    });
+  }
+
+  const report7 = buildAnalyticsReport(snapshot, 7, todayKey);
+  const todayPoint = report7.dailySeries[report7.dailySeries.length - 1];
+  const studyTarget = snapshot.profile.dailyStudyHours;
+  if (studyTarget && todayPoint.studyHours < studyTarget) {
+    const remaining = Math.round((studyTarget - todayPoint.studyHours) * 10) / 10;
+    recs.push({
+      id: 'rec-study',
+      title: `${remaining}h remaining toward today’s study target`,
+      description: `You have logged ${todayPoint.studyHours}h of your ${studyTarget}h goal today. Run a Pomodoro or focus block.`,
+      tone: 'brand',
+      actionModule: 'study',
+      actionLabel: 'Start Timer',
+    });
+  }
+
+  const urgentExams = snapshot.studyPortal.exams.filter(
+    (e) => !e.completed && e.date >= todayKey && e.date <= addDays(todayKey, 3)
+  );
+  const urgentAssignments = snapshot.studyPortal.assignments.filter(
+    (a) => a.status !== 'completed' && a.dueDate >= todayKey && a.dueDate <= addDays(todayKey, 3)
+  );
+  if (urgentExams.length > 0 || urgentAssignments.length > 0) {
+    const nextTitle = urgentExams[0]?.title ?? urgentAssignments[0]?.title ?? 'Upcoming deadline';
+    recs.push({
+      id: 'rec-deadline',
+      title: 'Upcoming academic deadline within 3 days',
+      description: `"${nextTitle}" is coming up soon. Schedule a focused revision block on your Calendar.`,
+      tone: 'rose',
+      actionModule: 'study',
+      actionLabel: 'Review Deadlines',
+    });
+  }
+
+  const targets = calculateNutritionTargets(snapshot.profile);
+  const todayWater = snapshot.nutrition.waterIntakeMl[todayKey] ?? 0;
+  if (todayWater < targets.waterTargetMl * 0.6) {
+    recs.push({
+      id: 'rec-water',
+      title: 'Hydration behind daily target',
+      description: `Logged ${(todayWater / 1000).toFixed(2)} L of ${(
+        targets.waterTargetMl / 1000
+      ).toFixed(1)} L today.`,
+      tone: 'sky',
+      actionModule: 'nutrition',
+      actionLabel: 'Log Water',
+    });
+  }
+
+  const todayWorkoutDone = snapshot.fitness.sessions.some((s) => s.date === todayKey);
+  const plannedWorkout = getWorkoutTypeForDate(
+    todayKey,
+    snapshot.profile,
+    snapshot.fitness.customDayTypes
+  );
+  if (!todayWorkoutDone && plannedWorkout !== 'recovery') {
+    recs.push({
+      id: 'rec-workout',
+      title: `Today’s planned session: ${WORKOUT_TYPE_META[plannedWorkout].label}`,
+      description: `${WORKOUT_TYPE_META[plannedWorkout].estimatedMinutes} min home session ready for your equipment.`,
+      tone: 'emerald',
+      actionModule: 'fitness',
+      actionLabel: 'Open Fitness',
+    });
+  }
+
+  if (!snapshot.wellness.sleepLogs[todayKey]) {
+    recs.push({
+      id: 'rec-sleep',
+      title: 'Log last night’s sleep',
+      description: 'Record your actual bedtime and wake time to keep your Sleep & Analytics reports accurate.',
+      tone: 'sky',
+      actionModule: 'sleep',
+      actionLabel: 'Log Sleep',
+    });
+  }
+
+  return recs.slice(0, 4);
 }

@@ -9,8 +9,7 @@ export type ModuleId =
   | 'fitness'
   | 'nutrition'
   | 'sleep'
-  | 'analytics'
-  | 'assistant';
+  | 'analytics';
 
 export type RoutineBlock = 'morning' | 'deep_work' | 'health' | 'evening';
 
@@ -402,7 +401,7 @@ export interface FitnessState {
   sessions: WorkoutSessionLog[];
 }
 
-// --- Phase 7: Sleep, Analytics & AI Assistant ---
+// --- Phase 7: Sleep & Analytics ---
 
 export interface SleepLogEntry {
   date: string; // YYYY-MM-DD (morning wake date)
@@ -418,63 +417,6 @@ export interface WellnessState {
   sleepLogs: Record<string, SleepLogEntry>; // dateKey -> log
 }
 
-export type AssistantActionPayload =
-  | {
-      type: 'add_calendar_blocks';
-      label: string;
-      blocks: {
-        title: string;
-        date: string;
-        startTime: string;
-        endTime: string;
-        category: EventCategory;
-        notes: string;
-      }[];
-    }
-  | {
-      type: 'reschedule_missed';
-      label: string;
-      reschedules: {
-        routineItemId: string;
-        fromDate: string;
-        toDate: string;
-        startTime: string;
-        endTime: string;
-      }[];
-    }
-  | {
-      type: 'add_routine_tasks';
-      label: string;
-      tasks: {
-        title: string;
-        block: RoutineBlock;
-        category: EventCategory;
-        scheduledTime: string;
-        endTime: string;
-        recurrence: RecurrencePattern;
-      }[];
-    }
-  | {
-      type: 'start_workout';
-      label: string;
-      date: string;
-      workoutType: WorkoutType;
-    }
-  | {
-      type: 'navigate';
-      label: string;
-      module: ModuleId;
-    };
-
-export interface AssistantMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  sourceMode?: 'local-engine' | 'cloud-proxy';
-  actions?: AssistantActionPayload[];
-  createdAt: string;
-}
-
 export interface AppDataSnapshot {
   version: number;
   profile: UserProfile;
@@ -486,7 +428,6 @@ export interface AppDataSnapshot {
   nutrition: NutritionState;
   fitness: FitnessState;
   wellness: WellnessState;
-  assistantMessages: AssistantMessage[];
 }
 
 export interface ModuleConfig {

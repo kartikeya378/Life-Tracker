@@ -7,7 +7,6 @@ import {
   Dumbbell,
   LayoutDashboard,
   MoonStar,
-  Sparkles,
   UserCircle2,
   Utensils,
 } from 'lucide-react';
@@ -38,7 +37,5 @@ export const ModuleIcon: React.FC<ModuleIconProps> = ({ id, className = 'w-4 h-4
       return <MoonStar className={className} />;
     case 'analytics':
       return <BarChart3 className={className} />;
-    case 'assistant':
-      return <Sparkles className={className} />;
   }
 };

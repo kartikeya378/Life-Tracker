@@ -141,11 +141,10 @@ create table if not exists public.fitness_workspaces (
   updated_at timestamptz not null default now()
 );
 
--- Phase 7: Sleep Logs & Assistant Workspace
+-- Phase 7: Sleep Logs Workspace
 create table if not exists public.wellness_workspaces (
   user_id uuid primary key references auth.users(id) on delete cascade,
   sleep_logs jsonb not null default '{}'::jsonb,
-  assistant_messages jsonb not null default '[]'::jsonb,
   updated_at timestamptz not null default now()
 );
 

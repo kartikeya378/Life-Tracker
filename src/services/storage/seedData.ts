@@ -89,6 +89,5 @@ export function createInitialSnapshot(): AppDataSnapshot {
     nutrition: createEmptyNutritionState(),
     fitness: createEmptyFitnessState(),
     wellness: createEmptyWellnessState(),
-    assistantMessages: [],
   };
 }

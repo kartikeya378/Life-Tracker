@@ -12,7 +12,6 @@ import { NutritionView } from '@/features/nutrition/NutritionView';
 import { FitnessView } from '@/features/fitness/FitnessView';
 import { SleepView } from '@/features/sleep/SleepView';
 import { AnalyticsView } from '@/features/analytics/AnalyticsView';
-import { AssistantView } from '@/features/assistant/AssistantView';
 import { PlannedModuleView } from '@/features/placeholders/PlannedModuleView';
 
 const ActiveWorkspace: React.FC = () => {
@@ -39,8 +38,6 @@ const ActiveWorkspace: React.FC = () => {
         return <SleepView />;
       case 'analytics':
         return <AnalyticsView />;
-      case 'assistant':
-        return <AssistantView />;
       default:
         return <PlannedModuleView module={moduleConfig} />;
     }

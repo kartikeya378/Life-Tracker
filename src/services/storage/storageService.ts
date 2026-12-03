@@ -1,6 +1,5 @@
 import {
   AppDataSnapshot,
-  AssistantMessage,
   CalendarEvent,
   FitnessState,
   NutritionState,
@@ -218,7 +217,6 @@ export function loadSnapshot(userId?: string | null): AppDataSnapshot {
       nutrition: normalizeNutrition(parsed.nutrition),
       fitness: normalizeFitness(parsed.fitness),
       wellness: normalizeWellness(parsed.wellness),
-      assistantMessages: Array.isArray(parsed.assistantMessages) ? parsed.assistantMessages : [],
     };
   } catch {
     const initial = createInitialSnapshot();
@@ -364,8 +362,7 @@ export async function syncFitnessWorkspaceToSupabase(
 }
 
 export async function syncWellnessWorkspaceToSupabase(
-  wellness: WellnessState,
-  assistantMessages: AssistantMessage[]
+  wellness: WellnessState
 ): Promise<SupabaseSyncResult> {
   if (!supabase) return { synced: false, reason: 'local-only' };
   const userId = await getAuthenticatedUserId();
@@ -374,7 +371,6 @@ export async function syncWellnessWorkspaceToSupabase(
   const { error } = await supabase.from('wellness_workspaces').upsert({
     user_id: userId,
     sleep_logs: wellness.sleepLogs,
-    assistant_messages: assistantMessages.slice(-40),
     updated_at: new Date().toISOString(),
   });
   return error ? { synced: false, reason: error.message } : { synced: true };
@@ -662,9 +658,6 @@ export async function fetchFullWorkspaceFromSupabaseIfAuthenticated(): Promise<P
       result.wellness = normalizeWellness({
         sleepLogs: wd.sleep_logs ?? {},
       });
-      result.assistantMessages = Array.isArray(wd.assistant_messages)
-        ? wd.assistant_messages
-        : [];
     }
 
     return result;
@@ -678,7 +671,7 @@ export async function syncFullSnapshotToSupabase(snapshot: AppDataSnapshot): Pro
   await syncStudyWorkspaceToSupabase(snapshot.studyPortal);
   await syncNutritionWorkspaceToSupabase(snapshot.nutrition);
   await syncFitnessWorkspaceToSupabase(snapshot.fitness);
-  await syncWellnessWorkspaceToSupabase(snapshot.wellness, snapshot.assistantMessages);
+  await syncWellnessWorkspaceToSupabase(snapshot.wellness);
   for (const item of snapshot.routineItems) {
     await syncRoutineItemToSupabase(item);
   }

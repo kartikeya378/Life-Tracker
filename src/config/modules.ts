@@ -82,15 +82,6 @@ export const LIFETRACK_MODULES: ModuleConfig[] = [
     section: 'intelligence',
     description: 'Weekly and monthly reports across routine, study, fitness, nutrition, hydration, and sleep.',
   },
-  {
-    id: 'assistant',
-    label: 'AI Assistant',
-    shortLabel: 'AI Coach',
-    phase: 7,
-    status: 'active',
-    section: 'intelligence',
-    description: 'Data-grounded assistant for daily planning, study schedules, meals, workouts, and goal breakdown.',
-  },
 ];
 
 export const MODULE_MAP: Record<ModuleConfig['id'], ModuleConfig> = LIFETRACK_MODULES.reduce(

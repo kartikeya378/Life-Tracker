@@ -43,7 +43,7 @@ import {
 } from '@/features/nutrition/nutritionEngine';
 import { WORKOUT_TYPE_META } from '@/features/fitness/exerciseLibrary';
 import { getWorkoutTypeForDate } from '@/features/fitness/workoutEngine';
-import { generateSmartRecommendations } from '@/features/assistant/assistantEngine';
+import { generateSmartRecommendations } from '@/features/analytics/analyticsEngine';
 
 const CATEGORY_TO_MODULE: Partial<Record<EventCategory, ModuleId>> = {
   study: 'study',
@@ -779,16 +779,9 @@ export const OverviewView: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveModule('analytics')}
-              className="text-slate-600 dark:text-slate-300 hover:text-brand-600"
-            >
-              Analytics Reports →
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveModule('assistant')}
               className="text-brand-600 dark:text-brand-400 hover:underline"
             >
-              Ask AI Coach →
+              Analytics Reports →
             </button>
           </div>
         </div>

@@ -11,8 +11,6 @@ import {
   ActiveWorkoutDraft,
   AppDataSnapshot,
   AssignmentStatus,
-  AssistantActionPayload,
-  AssistantMessage,
   CalendarEvent,
   DietCategory,
   EventCategory,
@@ -241,7 +239,7 @@ interface LifeTrackContextValue {
   completeAndSaveWorkout: (notes: string) => WorkoutSessionLog | null;
   deleteWorkoutSession: (sessionId: string) => void;
   syncWeeklyWorkoutsToCalendar: (anchorDateKey: string) => void;
-  // Phase 7: Sleep & Assistant actions
+  // Phase 7: Sleep actions
   logSleepEntry: (input: {
     date: string;
     bedTime: string;
@@ -250,9 +248,6 @@ interface LifeTrackContextValue {
     notes: string;
   }) => void;
   deleteSleepEntry: (dateKey: string) => void;
-  appendAssistantMessages: (messages: Omit<AssistantMessage, 'id' | 'createdAt'>[]) => void;
-  clearAssistantMessages: () => void;
-  executeAssistantAction: (action: AssistantActionPayload) => string;
   // Reminders
   activeReminders: ActiveReminderAlert[];
   dismissReminder: (key: string) => void;
@@ -2480,7 +2475,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
-  // --- Phase 7: Sleep & Assistant Actions ---
+  // --- Phase 7: Sleep Actions ---
 
   const logSleepEntry = useCallback(
     (input: {
@@ -2503,7 +2498,6 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       let nextWellness: WellnessState | null = null;
-      let nextMessages: AssistantMessage[] = [];
 
       setSnapshot((prev) => {
         nextWellness = {
@@ -2513,12 +2507,11 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             [input.date]: entry,
           },
         };
-        nextMessages = prev.assistantMessages;
         return { ...prev, wellness: nextWellness };
       });
 
       if (nextWellness) {
-        void syncWellnessWorkspaceToSupabase(nextWellness, nextMessages);
+        void syncWellnessWorkspaceToSupabase(nextWellness);
       }
     },
     []
@@ -2526,117 +2519,18 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const deleteSleepEntry = useCallback((dateKey: string) => {
     let nextWellness: WellnessState | null = null;
-    let nextMessages: AssistantMessage[] = [];
 
     setSnapshot((prev) => {
       const copy = { ...prev.wellness.sleepLogs };
       delete copy[dateKey];
       nextWellness = { ...prev.wellness, sleepLogs: copy };
-      nextMessages = prev.assistantMessages;
       return { ...prev, wellness: nextWellness };
     });
 
     if (nextWellness) {
-      void syncWellnessWorkspaceToSupabase(nextWellness, nextMessages);
+      void syncWellnessWorkspaceToSupabase(nextWellness);
     }
   }, []);
-
-  const appendAssistantMessages = useCallback(
-    (messages: Omit<AssistantMessage, 'id' | 'createdAt'>[]) => {
-      let nextWellness: WellnessState | null = null;
-      let nextMessages: AssistantMessage[] = [];
-
-      setSnapshot((prev) => {
-        const added: AssistantMessage[] = messages.map((m) => ({
-          ...m,
-          id: generateId('msg'),
-          createdAt: new Date().toISOString(),
-        }));
-        nextMessages = [...prev.assistantMessages, ...added].slice(-50);
-        nextWellness = prev.wellness;
-        return { ...prev, assistantMessages: nextMessages };
-      });
-
-      if (nextWellness) {
-        void syncWellnessWorkspaceToSupabase(nextWellness, nextMessages);
-      }
-    },
-    []
-  );
-
-  const clearAssistantMessages = useCallback(() => {
-    let nextWellness: WellnessState | null = null;
-    setSnapshot((prev) => {
-      nextWellness = prev.wellness;
-      return { ...prev, assistantMessages: [] };
-    });
-    if (nextWellness) {
-      void syncWellnessWorkspaceToSupabase(nextWellness, []);
-    }
-  }, []);
-
-  const executeAssistantAction = useCallback(
-    (action: AssistantActionPayload): string => {
-      switch (action.type) {
-        case 'add_calendar_blocks': {
-          for (const blk of action.blocks) {
-            addCalendarEvent({
-              title: blk.title,
-              date: blk.date,
-              startTime: blk.startTime,
-              endTime: blk.endTime,
-              category: blk.category,
-              notes: blk.notes,
-              reminderMinutesBefore: 10,
-            });
-          }
-          return `Added ${action.blocks.length} ${
-            action.blocks.length === 1 ? 'block' : 'blocks'
-          } to your Calendar.`;
-        }
-        case 'reschedule_missed': {
-          for (const r of action.reschedules) {
-            rescheduleRoutineItem(
-              r.routineItemId,
-              r.fromDate,
-              r.toDate,
-              r.startTime,
-              r.endTime
-            );
-          }
-          return `Rescheduled ${action.reschedules.length} missed ${
-            action.reschedules.length === 1 ? 'activity' : 'activities'
-          }.`;
-        }
-        case 'add_routine_tasks': {
-          for (const t of action.tasks) {
-            addRoutineItem({
-              title: t.title,
-              block: t.block,
-              category: t.category,
-              scheduledTime: t.scheduledTime,
-              endTime: t.endTime,
-              recurrence: t.recurrence,
-              recurrenceDays: [],
-              specificDate: t.recurrence === 'once' ? toDateKey(new Date()) : undefined,
-              reminderMinutesBefore: 10,
-            });
-          }
-          return `Added ${action.tasks.length} tasks to your Daily Routine Tracker.`;
-        }
-        case 'start_workout': {
-          startWorkout(action.date, action.workoutType);
-          setActiveModule('fitness');
-          return 'Started workout session.';
-        }
-        case 'navigate': {
-          setActiveModule(action.module);
-          return `Opened ${action.module}.`;
-        }
-      }
-    },
-    [addCalendarEvent, rescheduleRoutineItem, addRoutineItem, startWorkout]
-  );
 
   const getStudyMinutesForDate = useCallback(
     (dateKey: string = toDateKey(new Date())) => {
@@ -2851,9 +2745,6 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       syncWeeklyWorkoutsToCalendar,
       logSleepEntry,
       deleteSleepEntry,
-      appendAssistantMessages,
-      clearAssistantMessages,
-      executeAssistantAction,
       activeReminders,
       dismissReminder,
       notificationPermission,
@@ -2946,9 +2837,6 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       syncWeeklyWorkoutsToCalendar,
       logSleepEntry,
       deleteSleepEntry,
-      appendAssistantMessages,
-      clearAssistantMessages,
-      executeAssistantAction,
       activeReminders,
       dismissReminder,
       notificationPermission,
