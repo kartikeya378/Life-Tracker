@@ -450,7 +450,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (newlyDue.length === 0) return;
 
     for (const alert of newlyDue) {
-      new window.Notification(`LifeTrack AI Reminder: ${alert.title}`, {
+      new window.Notification(`LifeTrack Reminder: ${alert.title}`, {
         body: `Scheduled at ${alert.startTime}`,
       });
     }
@@ -2644,7 +2644,7 @@ export const LifeTrackProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `lifetrack-ai-backup-${toDateKey(new Date())}.json`;
+    anchor.download = `lifetrack-backup-${toDateKey(new Date())}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
   }, [snapshot]);

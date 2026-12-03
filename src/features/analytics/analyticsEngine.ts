@@ -272,9 +272,9 @@ export function exportAnalyticsMarkdown(
   report: AnalyticsReport,
   snapshot: AppDataSnapshot
 ): string {
-  const name = snapshot.profile.fullName || 'LifeTrack AI User';
+  const name = snapshot.profile.fullName || 'LifeTrack User';
   return [
-    `# LifeTrack AI — ${report.daysCount}-Day Progress Report`,
+    `# LifeTrack — ${report.daysCount}-Day Progress Report`,
     `**Profile**: ${name} (${report.startDate} to ${report.endDate})`,
     '',
     `## Routine & Streaks`,

@@ -1,4 +1,4 @@
--- LifeTrack AI — Phase 1–7 Supabase Schema
+-- LifeTrack — Phase 1–7 Supabase Schema
 -- Run this SQL in your Supabase SQL Editor when enabling cloud sync.
 
 create table if not exists public.profiles (

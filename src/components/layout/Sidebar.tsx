@@ -1,9 +1,10 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, Sparkles, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { LIFETRACK_MODULES } from '@/config/modules';
 import { useLifeTrack } from '@/context/LifeTrackContext';
 import { ModuleConfig } from '@/types/domain';
 import { ModuleIcon } from '@/components/ui/ModuleIcon';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -60,19 +61,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => handleSelect('overview')}
             className="flex items-center gap-3 text-left group focus:outline-none"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-brand-600 to-indigo-500 text-white shadow-sm shadow-brand-500/25">
-              <Sparkles className="w-4 h-4" />
-            </div>
+            <BrandLogo className="h-9 w-9" />
             {!isCompact && (
               <div className="overflow-hidden">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
-                    LifeTrack
-                  </span>
-                  <span className="rounded-md bg-brand-50 dark:bg-brand-950 px-1.5 py-0.5 text-[10px] font-semibold text-brand-600 dark:text-brand-300">
-                    AI
-                  </span>
-                </div>
+                <span className="block text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                  LifeTrack
+                </span>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   Personal OS
                 </p>

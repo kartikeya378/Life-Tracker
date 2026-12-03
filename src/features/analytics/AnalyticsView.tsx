@@ -62,7 +62,7 @@ export const AnalyticsView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `lifetrack-ai-${daysRange}d-report-${todayKey}.md`;
+    a.download = `lifetrack-${daysRange}d-report-${todayKey}.md`;
     a.click();
     URL.revokeObjectURL(url);
   };

@@ -77,7 +77,7 @@ export const GroceryListPanel: React.FC<{ anchorDate: string }> = ({ anchorDate 
   );
 
   const handleCopyList = async () => {
-    const lines: string[] = [`LifeTrack AI Grocery List (${daysRange} day${daysRange > 1 ? 's' : ''}):`];
+    const lines: string[] = [`LifeTrack Grocery List (${daysRange} day${daysRange > 1 ? 's' : ''}):`];
     for (const item of items) {
       const done = checkedSet.has(item.key) ? '[x]' : '[ ]';
       lines.push(`${done} ${item.name} — ${item.quantity} ${item.unit}`);

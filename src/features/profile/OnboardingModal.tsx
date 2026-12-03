@@ -245,7 +245,7 @@ export const OnboardingModal: React.FC = () => {
     <Modal
       open={isOnboardingOpen}
       onClose={() => setIsOnboardingOpen(false)}
-      title="Personalize LifeTrack AI"
+      title="Personalize LifeTrack"
       subtitle={`Step ${step} of ${STEPS.length} — Your profile powers your dashboard and upcoming modules.`}
       maxWidthClass="max-w-2xl"
     >

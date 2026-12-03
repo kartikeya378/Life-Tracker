@@ -21,6 +21,7 @@ import { Card } from '@/components/ui/Card';
 import { ProgressRing } from '@/components/ui/ProgressRing';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { Badge } from '@/components/ui/Badge';
+import { BrandLogo } from '@/components/ui/BrandLogo';
 import { EventCategory, ModuleId } from '@/types/domain';
 import {
   calculateBmi,
@@ -182,12 +183,10 @@ export const OverviewView: React.FC = () => {
         <Card className="border-brand-200 dark:border-brand-800/70 bg-gradient-to-r from-brand-50/90 via-white to-indigo-50/80 dark:from-brand-950/50 dark:via-slate-900 dark:to-indigo-950/30">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex items-start gap-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white">
-                <Sparkles className="w-5 h-5" />
-              </div>
+              <BrandLogo className="h-10 w-10" />
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Personalize your LifeTrack AI profile
+                  Personalize your LifeTrack profile
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                   Complete the 5-step onboarding to add your body metrics, fitness goals, diet, schedule, and study targets.
@@ -218,7 +217,7 @@ export const OverviewView: React.FC = () => {
             })}
           </p>
           <h2 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {firstName ? `${getGreeting()}, ${firstName}` : `${getGreeting()} — Welcome to LifeTrack AI`}
+            {firstName ? `${getGreeting()}, ${firstName}` : `${getGreeting()} — Welcome to LifeTrack`}
           </h2>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             {profile.role || profile.collegeWorkSchedule.type || 'Configure your profile to tailor daily targets'}

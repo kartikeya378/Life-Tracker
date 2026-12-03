@@ -229,7 +229,7 @@ export function saveSnapshot(snapshot: AppDataSnapshot, userId?: string | null):
   try {
     window.localStorage.setItem(getScopedStorageKey(userId), JSON.stringify(snapshot));
   } catch (err) {
-    console.error('Failed to persist LifeTrack AI snapshot:', err);
+    console.error('Failed to persist LifeTrack snapshot:', err);
   }
 }
 
